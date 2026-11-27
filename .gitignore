@@ -39,3 +39,12 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Local pipeline storage
+.channels-vault.json
+.chrome-profiles.json
+.proxy-pool.json
+/downloads/
+/thumbnails/
+/chrome_studio_profile/
+/chrome_profiles/

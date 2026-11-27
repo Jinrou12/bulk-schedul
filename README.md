@@ -1,36 +1,57 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# YouTube Bulk Scheduler & Draft Studio (`bulk-schedul`)
 
-## Getting Started
+កម្មវិធីគ្រប់គ្រង និងកំណត់ម៉ោងបង្ហោះវីដេអូ YouTube រួមគ្នាដោយស្វ័យប្រវត្តិ (YouTube Bulk Scheduler & Metadata Studio) បង្កើតឡើងដោយប្រើ **Next.js 16 (App Router)**, **React 19**, **NextAuth.js**, និង **YouTube Data API v3**។
 
-First, run the development server:
+---
 
+## ✨ មុខងារថ្មីៗដែលបានកែលម្អ (Key Improvements)
+
+1. **⏱️ Smart Auto-Scheduler (កំណត់ម៉ោងបង្ហោះស្វ័យប្រវត្តិ)**
+   - **Daily Time Slots**: កំណត់ម៉ោងបង្ហោះប្រចាំថ្ងៃ (ឧ. `09:00, 18:00`) និងជ្រើសរើសថ្ងៃក្នុងសប្ដាហ៍ (`Sun..Sat`)។
+   - **Fixed Interval**: កំណត់គម្លាតម៉ោង ឬថ្ងៃរវាងវីដេអូនីមួយៗ (ឧ. រៀងរាល់ `4 ម៉ោង` ឬ `2 ថ្ងៃ` ម្ដង)។
+   - **Queue Ordering**: តម្រៀបលំដាប់វីដេអូតាមថ្ងៃបង្ហោះ (ចាស់ទៅថ្មី / ថ្មីទៅចាស់), ចំណងជើង (`A → Z`), ឬផ្លាស់ប្ដូរលំដាប់ដោយផ្ទាល់។
+   - **Conflict & Past-Date Detection**: ព្រមានដោយស្វ័យប្រវត្តិនៅពេលមានវីដេអូជាន់ម៉ោងគ្នា ឬកំណត់ម៉ោងនៅក្នុងអតីតកាល។
+
+2. **✏️ Bulk Metadata & Tags Editor (កែចំណងជើង ពិពណ៌នា និង Tags រួមគ្នា)**
+   - បន្ថែម Prefix / Suffix ឬ Find & Replace លើចំណងជើងវីដេអូរួមគ្នា ដោយគាំទ្រការដាក់លេខរៀងស្វ័យប្រវត្តិ `{n}` (1, 2, 3...) និង `{0n}` (01, 02, 03...)។
+   - បន្ថែម ឬជំនួស Description និង Tags រួមគ្នា។
+   - ប្ដូរស្ថានភាព Privacy (`Private Draft`, `Unlisted`, `Public`) និង `Made for Kids` រួមគ្នា។
+
+3. **📊 3 View Modes (Grid, Table, Calendar Timeline)**
+   - **Grid View**: បង្ហាញកាតវីដេអូ រយៈពេលវីដេអូ ស្លាកសម្គាល់ **YouTube Shorts (≤60s)** និងប៊ូតុងបន្ថែមថ្ងៃរហ័ស (`+1d`, `+1w`)។
+   - **Table View**: តារាងកែសម្រួលរហ័សសម្រាប់វីដេអូច្រើនក្នុងពេលតែមួយ។
+   - **Calendar View**: មើលកាលវិភាគបង្ហោះវីដេអូតាមថ្ងៃនីមួយៗ។
+
+4. **📄 CSV Export / Import & Interactive Demo Mode**
+   - ទាញយកតារាងកាលវិភាគជាឯកសារ **CSV** ឬចម្លងបញ្ជីកាលវិភាគ (Copy Summary)។
+   - នាំចូល (Import) កាលវិភាគពី CSV (`id,publishAt_ISO,title`)។
+   - **Demo Mode**: អាចសាកល្បងមុខងារទាំងអស់ភ្លាមៗដោយមិនចាំបាច់មាន Google OAuth keys។
+   - គាំទ្រពីរភាសា (**ភាសាខ្មែរ / English**)។
+
+---
+
+## 🚀 របៀបដំឡើង និងប្រើប្រាស់ (Getting Started)
+
+### 1. ដំឡើង Packages
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+### 2. កំណត់ Environment Variables (`.env.local`)
+ចម្លងឯកសារ `.env.example` ទៅជា `.env.local` ហើយបំពេញ Google OAuth credentials របស់អ្នក៖
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+cp .env.example .env.local
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+នៅក្នុង [Google Cloud Console](https://console.cloud.google.com/):
+1. បើកដំណើរការ **YouTube Data API v3**។
+2. បង្កើត **OAuth 2.0 Client ID** (Web application)។
+3. បន្ថែម Authorized redirect URI:
+   `http://localhost:3000/api/auth/callback/google`
 
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+### 3. ដំណើរការ Development Server
+```bash
+npm run dev
+```
+បើក [http://localhost:3000](http://localhost:3000) នៅក្នុង Browser។ (ប្រសិនបើមិនទាន់ដាក់ Google OAuth keys ទេ អ្នកអាចចុច **"សាកល្បងមុខងារទាំងអស់ (Demo Mode)"** ដើម្បីប្រើប្រាស់សាកល្បងបានភ្លាមៗ!)
