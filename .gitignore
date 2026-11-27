@@ -48,3 +48,4 @@ next-env.d.ts
 /thumbnails/
 /chrome_studio_profile/
 /chrome_profiles/
+/.server-logs/

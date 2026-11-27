@@ -80,6 +80,6 @@ This version has breaking changes — APIs, conventions, and file structure may 
 
 ## ស្ថានភាពបច្ចុប្បន្ន និងកិច្ចការត្រូវបន្ត (Active Session Milestone)
 * **គោលការណ៍ Rolling Snapshot**: ផ្នែកនេះត្រូវតែប្រើប្រព័ន្ធ **In-Place Overwrite** រក្សាត្រឹមតែ ៣-៤ បន្ទាត់សង្ខេបចុងក្រោយ (ហាម append logs នាំឱ្យឯកសាររីកធំ)។
-* **កាលបរិច្ឆេទ**: 2026-11-25
+* **កាលបរិច្ឆេទ**: 2026-11-27
 * **គម្រោង**: YouTube Bulk Scheduler & Draft Studio (`bulk-schedul` — Port `3005`) + Khmer Video Clipper Pro (Port `5000`)
-* **ការងារកំពុងបន្ត**: បានរចនា UX/UI ថ្មីបែប Dark Pro Creator Studio (`Kantumruy Pro` + `Moul`), បន្ថែម Clip Switcher កែវីដេអូម្ដងមួយក្នុងផ្ទាំងទី ២, ផ្ទាំងទី ៣ ជា 3-Column Visual Studio, និង Sync បញ្ជី Clip + Active Clip រវាងផ្ទាំងទី ២ និង ៣ ឱ្យដូចគ្នា ១០០% (ញែកដាច់ពីវីដេអូលើឆានែល/Demo)។
+* **ការងារកំពុងបន្ត**: បានរៀបចំប្រព័ន្ធ **Silent Central PC Server (All-in-One LAN & Tailscale Ready)** ឱ្យ Port `3005` និង Clipper Pro Port `5000` (`0.0.0.0`) បើកស្ងាត់ៗដោយស្វ័យប្រវត្តិលើ PC Server (`Install-Silent-PC-Server.bat`) និងឱ្យ PC ផ្សេងៗបើកតាម Browser ភ្ជាប់ចូលផ្ទាំងទាំង ៤ បាន ១០០% ដោយមិនបាច់ទាញកូដ ឬស៊ី Storage។

@@ -12,6 +12,11 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    "chrome_profiles/**",
+    "chrome_studio_profile/**",
+    "downloads/**",
+    "thumbnails/**",
+    ".server-logs/**",
   ]),
 ]);
 

@@ -20,19 +20,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$targets = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*--remote-debugging-port=92*' -and $_.CommandLine -notlike '*--type=*' };" ^
   "foreach ($t in $targets) { $gp = Get-Process -Id $t.ProcessId -ErrorAction SilentlyContinue; if ($gp -and $gp.MainWindowHandle -eq [IntPtr]::Zero) { Stop-Process -Id $t.ProcessId -Force -ErrorAction SilentlyContinue } }"
 
-REM 3. Ensure Khmer Video Clipper Pro (Port 5000) is running for Stage 2
+REM 3. Ensure Khmer Video Clipper Pro (Port 5000) is running on 0.0.0.0:5000 for Stage 2 + LAN PCs
 netstat -ano | findstr ":5000 " | findstr "LISTENING" >nul 2>&1
 if errorlevel 1 (
   if exist "%~dp0..\Vdo to clip multi\api.py" (
-    echo [2/3] Starting Khmer Video Clipper Pro ^(Port 5000^)...
-    start "Khmer Video Clipper Pro (Port 5000)" /MIN cmd /c "cd /d ""%~dp0..\Vdo to clip multi"" && python api.py"
+    echo [2/3] Starting Khmer Video Clipper Pro ^(Port 5000 - LAN Ready^)...
+    start "Khmer Video Clipper Pro (Port 5000)" /MIN cmd /c "python ""%~dp0scripts\run_clipper_lan.py"""
   )
 ) else (
   echo [2/3] Khmer Video Clipper Pro ^(Port 5000^) is already running.
 )
 
 timeout /t 1 /nobreak >nul
-echo [3/3] Starting YouTube Studio Pro on http://localhost:3005 ...
+echo [3/3] Starting YouTube Studio Pro on http://localhost:3005 ^(LAN Ready 0.0.0.0:3005^)...
 start "" "http://localhost:3005"
-npm run dev
+npm run dev -- -H 0.0.0.0 -p 3005
 pause

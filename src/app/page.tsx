@@ -213,6 +213,36 @@ function createBridgeRequestId(prefix: string): string {
   return `${prefix}_${bridgeRequestSeq}`;
 }
 
+function getClipperBaseOrigin(): string {
+  if (typeof window === "undefined") return "http://localhost:5000";
+  const host = window.location.hostname || "localhost";
+  return `http://${host}:5000`;
+}
+
+function isAllowedClipperOrigin(origin: string): boolean {
+  if (origin === "http://localhost:5000" || origin === "http://127.0.0.1:5000") {
+    return true;
+  }
+  if (typeof window !== "undefined") {
+    const activeOrigin = `http://${window.location.hostname}:5000`;
+    if (origin === activeOrigin) return true;
+  }
+  return false;
+}
+
+function rewriteClipperUrlToCurrentHost(rawUrl: string): string {
+  if (typeof window === "undefined") return rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.hostname = window.location.hostname || "localhost";
+    parsed.port = "5000";
+    parsed.protocol = "http:";
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
 export default function Home() {
   const { data: session, status } = useSession();
   const [lang, setLang] = useState<Lang>("km");
@@ -291,6 +321,8 @@ export default function Home() {
 
   // Stage 2: Khmer Video Clipper Pro Bridge state
   const [clipperOnline, setClipperOnline] = useState(false);
+  const [clipperFolderExists, setClipperFolderExists] = useState<boolean | null>(null);
+  const [serverLanIps, setServerLanIps] = useState<string[]>([]);
   const [clipperClips, setClipperClips] = useState<LocalClipItem[]>([]);
   const [loadingClipper, setLoadingClipper] = useState(false);
   const [showEmbeddedClipper, setShowEmbeddedClipper] = useState(true);
@@ -1293,7 +1325,7 @@ export default function Home() {
     try {
       const [dlRes, clipRes] = await Promise.all([
         fetch("/api/pipeline/download"),
-        fetch("/api/pipeline/clipper"),
+        fetch("/api/pipeline/clipper?autostart=1"),
       ]);
       let freshDownloads: LocalClipItem[] = [];
       let freshClipper: LocalClipItem[] = [];
@@ -1306,6 +1338,12 @@ export default function Home() {
       if (clipRes.ok) {
         const clipData = await clipRes.json();
         setClipperOnline(Boolean(clipData.serverOnline));
+        if (typeof clipData.folderExists === "boolean") {
+          setClipperFolderExists(clipData.folderExists);
+        }
+        if (Array.isArray(clipData.lanIps)) {
+          setServerLanIps(clipData.lanIps);
+        }
         freshClipper = clipData.clips || [];
         setClipperClips(freshClipper);
       }
@@ -1367,19 +1405,16 @@ export default function Home() {
 
   useEffect(() => {
     const timer = setTimeout(() => {
+      setClipperIframeUrl((prev) => rewriteClipperUrlToCurrentHost(prev));
       fetchLocalPipelineAssets();
     }, 0);
     return () => clearTimeout(timer);
   }, [fetchLocalPipelineAssets]);
 
-  // Listen for Export completion from embedded Clipper Pro iframe (localhost:5000) -> Auto-sync to Stage 3!
+  // Listen for Export completion from embedded Clipper Pro iframe (PC Server / localhost:5000) -> Auto-sync to Stage 3!
   useEffect(() => {
-    const ALLOWED_ORIGINS = new Set([
-      "http://localhost:5000",
-      "http://127.0.0.1:5000",
-    ]);
     const handleClipperMessage = async (event: MessageEvent) => {
-      if (!ALLOWED_ORIGINS.has(event.origin)) return;
+      if (!isAllowedClipperOrigin(event.origin)) return;
       const payload = event.data;
       if (!payload || payload.type !== "CLIPPER_EXPORT_COMPLETED") return;
 
@@ -1425,10 +1460,6 @@ export default function Home() {
       if (!targetWindow || !clipperOnline) return null;
 
       const requestId = createBridgeRequestId("frame");
-      const ALLOWED_ORIGINS = new Set([
-        "http://localhost:5000",
-        "http://127.0.0.1:5000",
-      ]);
 
       return new Promise((resolve) => {
         let settled = false;
@@ -1443,7 +1474,7 @@ export default function Home() {
         };
 
         const onMessage = (event: MessageEvent) => {
-          if (!ALLOWED_ORIGINS.has(event.origin)) return;
+          if (!isAllowedClipperOrigin(event.origin)) return;
           const p = event.data;
           if (!p || p.type !== "CLIPPER_LIVE_FRAME_RESULT" || p.requestId !== requestId) {
             return;
@@ -1472,7 +1503,7 @@ export default function Home() {
         try {
           targetWindow.postMessage(
             { type: "CLIPPER_CAPTURE_LIVE_FRAME", requestId },
-            "http://localhost:5000"
+            getClipperBaseOrigin()
           );
         } catch {
           finish(null);
@@ -1560,7 +1591,7 @@ export default function Home() {
 
         targetWindow.postMessage(
           { type: "CLIPPER_PASTE_MEDIA", files: payloadFiles },
-          "http://localhost:5000",
+          getClipperBaseOrigin(),
           transferables
         );
       } catch {
@@ -1819,7 +1850,7 @@ export default function Home() {
         toastMsg = data.message || toastMsg;
       }
 
-      const targetUrl = `http://localhost:5000/?autoload_video=${encodeURIComponent(
+      const targetUrl = `${getClipperBaseOrigin()}/?autoload_video=${encodeURIComponent(
         streamPath
       )}&title=${encodeURIComponent(
         item.title
@@ -2042,7 +2073,7 @@ export default function Home() {
       if (isOnline) {
         setClipperIframeUrl((prev) => {
           try {
-            const url = new URL(prev);
+            const url = new URL(rewriteClipperUrlToCurrentHost(prev));
             url.searchParams.set("t", String(Date.now()));
             return url.toString();
           } catch {
@@ -2148,10 +2179,6 @@ export default function Home() {
     // === PATH A: SINGLE-PASS 1080p FFMPEG EXPORT THROUGH CLIPPER PRO (Mask + Track-2 + Stage 3 Text PNG!) ===
     if (hasLiveStage2Edits && clipperIframeRef.current?.contentWindow) {
       const requestId = createBridgeRequestId("s3exp");
-      const ALLOWED_ORIGINS = new Set([
-        "http://localhost:5000",
-        "http://127.0.0.1:5000",
-      ]);
 
       const exportResult = await new Promise<{
         ok: boolean;
@@ -2174,7 +2201,7 @@ export default function Home() {
         };
 
         const onMsg = (event: MessageEvent) => {
-          if (!ALLOWED_ORIGINS.has(event.origin)) return;
+          if (!isAllowedClipperOrigin(event.origin)) return;
           const p = event.data;
           if (!p || p.requestId !== requestId) return;
           if (p.type === "CLIPPER_STAGE3_EXPORT_PROGRESS") {
@@ -2204,7 +2231,7 @@ export default function Home() {
             overlayPngDataUrl,
             sourceFilename: item.filename,
           },
-          "http://localhost:5000"
+          getClipperBaseOrigin()
         );
       });
 
@@ -5581,10 +5608,20 @@ export default function Home() {
                       }}
                     >
                       <div style={{ fontSize: "1.05rem", fontWeight: 700, color: "var(--foreground)" }}>
-                        Khmer Video Clipper Pro (Port 5000) កំពុងបិទ (Offline)
+                        {loadingClipper
+                          ? "កំពុងដាស់ Khmer Video Clipper Pro (Port 5000) ដោយស្វ័យប្រវត្តិ..."
+                          : "Khmer Video Clipper Pro (Port 5000) កំពុងបិទ (Offline)"}
                       </div>
-                      <div style={{ fontSize: "0.86rem", maxWidth: "460px" }}>
-                        សូមចុចប៊ូតុងខាងក្រោមដើម្បីបើក Server Port 5000 រួចផ្ទាំងកាត់តនឹងបង្ហាញឡើងដោយស្វ័យប្រវត្តិ។
+                      <div style={{ fontSize: "0.86rem", maxWidth: "520px", lineHeight: 1.6 }}>
+                        {clipperFolderExists === false
+                          ? "ម៉ាស៊ីននេះមិនមែនជា PC Server ដែលផ្ទុកកូដ Clipper Pro ទេ។ សូមបើក Browser ចូលទៅកាន់ IP របស់ម៉ាស៊ីន PC Server ផ្ទាល់ (ឧ. http://<IP-PC-Server>:3005) នោះផ្ទាំងទាំង ៤ នឹងបើក Auto ១០០% ដោយមិនស៊ី Storage លើម៉ាស៊ីននេះឡើយ!"
+                          : "សូមចុចប៊ូតុងខាងក្រោមដើម្បីដាស់ Server Port 5000 ស្ងាត់ៗនៅលើ PC Server រួចផ្ទាំងកាត់តនឹងបង្ហាញឡើងដោយស្វ័យប្រវត្តិ។"}
+                        {serverLanIps.length > 0 && clipperFolderExists !== false && (
+                          <div style={{ marginTop: "6px", fontSize: "0.78rem", opacity: 0.85 }}>
+                            🌐 Link សម្រាប់បើកពី PC ផ្សេង៖{" "}
+                            <code>http://{serverLanIps[0]}:3005</code>
+                          </div>
+                        )}
                       </div>
                       <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", justifyContent: "center" }}>
                         <button
