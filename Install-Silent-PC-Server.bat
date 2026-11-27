@@ -23,7 +23,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$sc.Description = 'Silent Central Studio Server (Port 3005 + Clipper Pro Port 5000)';" ^
   "$sc.Save();" ^
   "Write-Host '[1/4] Registered Silent Auto-Start in Windows Startup!' -ForegroundColor Green;" ^
-  "$existing = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*silent-server-runner.ps1*' };" ^
+  "$existing = Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*silent-server-runner.ps1*' };" ^
   "foreach ($p in $existing) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue };" ^
   "Write-Host '[2/4] Opening Firewall Ports 3005 & 5000 for other PCs (if needed)...' -ForegroundColor Cyan;" ^
   "try { Start-Process -FilePath 'netsh' -ArgumentList 'advfirewall firewall add rule name=\"YouTube Studio Central Server (3005,5000)\" dir=in action=allow protocol=TCP localport=3005,5000' -Verb RunAs -WindowStyle Hidden -Wait -ErrorAction Stop; Write-Host '      Firewall rules configured!' -ForegroundColor Green } catch { Write-Host '      (Skipped Admin Firewall prompt — Tailscale works automatically without Firewall changes)' -ForegroundColor Yellow };" ^

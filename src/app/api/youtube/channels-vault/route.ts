@@ -42,6 +42,8 @@ export async function GET() {
           videoCount: Number(ch.statistics?.videoCount || 0),
           viewCount: Number(ch.statistics?.viewCount || 0),
           accessToken: session.accessToken,
+          refreshToken: session.refreshToken,
+          accessTokenExpires: session.accessTokenExpires,
           accountEmail: session.user?.email || undefined,
           updatedAt: new Date().toISOString(),
         });

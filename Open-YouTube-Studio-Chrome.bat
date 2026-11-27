@@ -34,9 +34,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "  $chosen = $profiles[$idx];" ^
   "}" ^
   "$dir = $chosen.profileDir; if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }" ^
-  "$url = if ($chosen.channelId) { 'https://studio.youtube.com/channel/' + $chosen.channelId } else { 'https://studio.youtube.com' };" ^
-  "$argList = '--remote-debugging-port=' + $chosen.port + ' --user-data-dir=\"' + $dir + '\"';" ^
-  "if ($chosen.proxyServer) { $argList += ' --proxy-server=' + $chosen.proxyServer }" ^
-  "$argList += ' --no-first-run --no-default-browser-check --new-window --start-maximized ' + $url;" ^
   "Write-Host ('Launching: ' + $chosen.label + ' on Port ' + $chosen.port + '...') -ForegroundColor Green;" ^
-  "Start-Process -FilePath $exe -ArgumentList $argList -WindowStyle Maximized;"
+  "$launchedViaApi = $false;" ^
+  "try {" ^
+  "  $apiBody = @{ action = 'open'; profileId = $chosen.id } | ConvertTo-Json -Compress;" ^
+  "  $resp = Invoke-RestMethod -Uri 'http://localhost:3005/api/youtube/studio-browser' -Method Post -ContentType 'application/json' -Body $apiBody -TimeoutSec 12;" ^
+  "  if ($resp -and $resp.browserRunning) { $launchedViaApi = $true; Write-Host 'Opened via Studio Server (with Dedicated Proxy Relay support)!' -ForegroundColor Cyan }" ^
+  "} catch {}" ^
+  "if (-not $launchedViaApi) {" ^
+  "  $url = if ($chosen.channelId) { 'https://studio.youtube.com/channel/' + $chosen.channelId } else { 'https://studio.youtube.com' };" ^
+  "  $argList = '--remote-debugging-port=' + $chosen.port + ' --user-data-dir=\"' + $dir + '\"';" ^
+  "  if ($chosen.proxyServer -and ($chosen.proxyServer -notmatch '@')) { $argList += ' --proxy-server=' + $chosen.proxyServer }" ^
+  "  $argList += ' --no-first-run --no-default-browser-check --new-window --start-maximized ' + $url;" ^
+  "  Start-Process -FilePath $exe -ArgumentList $argList -WindowStyle Maximized;" ^
+  "}"

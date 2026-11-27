@@ -9,7 +9,7 @@ echo ====================================================================
 echo.
 
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$runners = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*silent-server-runner.ps1*' -or $_.CommandLine -like '*run_clipper_lan.py*' };" ^
+  "$runners = Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and ($_.CommandLine -like '*silent-server-runner.ps1*' -or $_.CommandLine -like '*run_clipper_lan.py*') };" ^
   "foreach ($r in $runners) { Stop-Process -Id $r.ProcessId -Force -ErrorAction SilentlyContinue };" ^
   "foreach ($port in @(3005, 5000)) {" ^
   "  $conns = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue;" ^

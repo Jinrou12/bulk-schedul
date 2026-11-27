@@ -776,7 +776,10 @@ export default function Home() {
     ]
   );
 
+  const hasInitializedStudioMountRef = useRef(false);
   useEffect(() => {
+    if (hasInitializedStudioMountRef.current) return;
+    hasInitializedStudioMountRef.current = true;
     fetch("/api/auth/status")
       .then((r) => r.json())
       .then((data) => {
@@ -789,36 +792,17 @@ export default function Home() {
       .then((r) => r.json())
       .then((data: StudioBrowserStatusState) => {
         if (!data) return;
-        const hasSavedOrLive = Boolean(
-          data.readyForSilentPost || data.loggedIn || data.channelId
-        );
-        const nextState: StudioBrowserStatusState = {
-          profileId: data.profileId || "profile_1",
-          profileLabel: data.profileLabel || "ឆានែល Chrome #1",
-          cdpPort: typeof data.cdpPort === "number" ? data.cdpPort : 9225,
-          browserRunning: Boolean(data.browserRunning),
-          loggedIn: Boolean(data.loggedIn),
-          needsLogin: data.needsLogin !== undefined ? Boolean(data.needsLogin) : !hasSavedOrLive,
-          readyForSilentPost: hasSavedOrLive,
-          channelId: data.channelId || null,
-          channelName: data.channelName || null,
-          channelAvatarUrl: data.channelAvatarUrl || null,
-          message: data.message || "",
-          profiles: Array.isArray(data.profiles) ? data.profiles : [],
-          proxyPool: Array.isArray(data.proxyPool) ? data.proxyPool : [],
-          safetyGuards: data.safetyGuards,
-        };
-        setStudioBrowser(nextState);
-        setActiveChromeProfileId(nextState.profileId);
+        const nextState = applyStudioBrowserPayload(data);
         // Auto-enter Studio directly if any saved Chrome channel is already logged in (0 MB RAM Post BG Ready!)
         const anyProfileReady =
-          hasSavedOrLive || nextState.profiles.some((p) => Boolean(p.channelId));
+          Boolean(nextState.readyForSilentPost || nextState.loggedIn || nextState.channelId) ||
+          nextState.profiles.some((p) => Boolean(p.channelId));
         if (anyProfileReady) {
           setStudioBrowserMode(true);
         }
       })
       .catch(() => {});
-  }, []);
+  }, [applyStudioBrowserPayload]);
 
   // Auto-detect silently when user finishes 1st-time Login or Brand Channel Switch (no toast spam; auto-closes Chrome when done!)
   useEffect(() => {
@@ -1347,7 +1331,7 @@ export default function Home() {
   const handleConnectRealYouTubeChannel = useCallback(() => {
     if (oauthConfigured === true) {
       setIsDemoMode(false);
-      signIn("google", { callbackUrl: "http://localhost:3005" }, { prompt: "select_account consent" });
+      signIn("google", { callbackUrl: "/" }, { prompt: "select_account consent" });
     } else {
       setShowOAuthSetupModal(true);
     }
@@ -1381,7 +1365,7 @@ export default function Home() {
 
       if (andSignIn) {
         setIsDemoMode(false);
-        signIn("google", { callbackUrl: "http://localhost:3005" }, { prompt: "select_account consent" });
+        signIn("google", { callbackUrl: "/" }, { prompt: "select_account consent" });
       }
     } catch (err: unknown) {
       addToast(

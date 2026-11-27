@@ -2,12 +2,58 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
 import os from "os";
-import { execFile } from "child_process";
+import { execFile, execFileSync } from "child_process";
 import { promisify } from "util";
 
 export const dynamic = "force-dynamic";
 
 const execFileAsync = promisify(execFile);
+
+let cachedPythonBin: string | null = null;
+function resolvePythonBin(): string {
+  if (cachedPythonBin) return cachedPythonBin;
+  const candidates: string[] = [];
+  if (process.env.PYTHON_BIN) candidates.push(process.env.PYTHON_BIN);
+  const localAppData = process.env.LOCALAPPDATA || "";
+  const userProfile = process.env.USERPROFILE || "";
+  for (const base of [
+    path.join(localAppData, "Programs", "Python"),
+    path.join(userProfile, "AppData", "Local", "Programs", "Python"),
+    "C:\\Python313",
+    "C:\\Python312",
+    "C:\\Python311",
+  ]) {
+    if (base && fs.existsSync(base)) {
+      const direct = path.join(base, "python.exe");
+      if (fs.existsSync(direct)) candidates.push(direct);
+      try {
+        for (const sub of fs.readdirSync(base)) {
+          const subExe = path.join(base, sub, "python.exe");
+          if (fs.existsSync(subExe)) candidates.push(subExe);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+  candidates.push("python", "py");
+  for (const cmd of candidates) {
+    try {
+      const out = execFileSync(cmd, ["--version"], {
+        timeout: 2500,
+        windowsHide: true,
+        encoding: "utf-8",
+      });
+      if (/python\s+\d+\.\d+/i.test(out)) {
+        cachedPythonBin = cmd;
+        return cmd;
+      }
+    } catch {
+      // try next
+    }
+  }
+  return "python";
+}
 
 /**
  * Cleans the busy background (e.g. gold text on cream wall) behind the monk in a video frame
@@ -78,22 +124,26 @@ result = Image.composite(studio, im, mask_blur)
 result.save(out_path, quality=92)
 `;
 
-    await execFileAsync("python", ["-c", pyScript, tmpIn, tmpOut], {
-      timeout: 30_000,
-    });
-
-    const outBuf = fs.readFileSync(tmpOut);
     try {
-      fs.unlinkSync(tmpIn);
-      fs.unlinkSync(tmpOut);
-    } catch {
-      // ignore
-    }
+      await execFileAsync(resolvePythonBin(), ["-c", pyScript, tmpIn, tmpOut], {
+        timeout: 30_000,
+        windowsHide: true,
+      });
 
-    return NextResponse.json({
-      success: true,
-      cleanedDataUrl: `data:image/jpeg;base64,${outBuf.toString("base64")}`,
-    });
+      const outBuf = fs.readFileSync(tmpOut);
+      return NextResponse.json({
+        success: true,
+        cleanedDataUrl: `data:image/jpeg;base64,${outBuf.toString("base64")}`,
+      });
+    } finally {
+      for (const f of [tmpIn, tmpOut]) {
+        try {
+          if (fs.existsSync(f)) fs.unlinkSync(f);
+        } catch {
+          // ignore cleanup error
+        }
+      }
+    }
   } catch (err: unknown) {
     const message =
       err instanceof Error ? err.message : "Background clean failed";

@@ -152,6 +152,8 @@ export function getAuthOptions(): NextAuthOptions {
       },
       async session({ session, token }) {
         session.accessToken = token.accessToken;
+        session.refreshToken = token.refreshToken;
+        session.accessTokenExpires = token.accessTokenExpires;
         session.error = token.error;
         return session;
       },

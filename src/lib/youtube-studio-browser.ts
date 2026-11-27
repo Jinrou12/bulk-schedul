@@ -1308,7 +1308,7 @@ export async function getStudioBrowserStatus(
       };
     }
 
-    const currentUrl = page.url();
+    let currentUrl = page.url();
     const isAuthPage =
       currentUrl.includes("accounts.google.com") ||
       currentUrl.includes("ServiceLogin") ||
@@ -1338,6 +1338,34 @@ export async function getStudioBrowserStatus(
         proxyPool: listProxyPoolWithAssignments(profiles),
         safetyGuards: await computeSafetyGuards(profile, profiles, forceRefreshIp),
       };
+    }
+
+    // If user just finished Google Login or Brand Channel Switcher and landed on youtube.com homepage,
+    // automatically hop to studio.youtube.com so channel ID/name/avatar are captured immediately!
+    if (
+      !currentUrl.includes("studio.youtube.com") &&
+      currentUrl.includes("youtube.com") &&
+      !currentUrl.includes("channel_switcher")
+    ) {
+      const signedInOnMainYt = await page
+        .evaluate(() =>
+          Boolean(
+            document.querySelector(
+              "#avatar-btn, button#avatar-btn, ytd-topbar-menu-button-renderer img#img"
+            )
+          )
+        )
+        .catch(() => false);
+      if (signedInOnMainYt) {
+        await page
+          .goto("https://studio.youtube.com", {
+            waitUntil: "domcontentloaded",
+            timeout: 15000,
+          })
+          .catch(() => {});
+        await sleep(1200);
+        currentUrl = page.url();
+      }
     }
 
     const channelMatch = currentUrl.match(/studio\.youtube\.com\/channel\/(UC[a-zA-Z0-9_-]+)/);
@@ -1524,7 +1552,7 @@ export function resolveLocalVideoFileForStudio(
   return fullPath;
 }
 
-function safelyCleanupTempVideoFile(videoFilePath: string): boolean {
+export function safelyCleanupTempVideoFile(videoFilePath: string): boolean {
   try {
     const resolvedPath = path.resolve(videoFilePath);
     const allowedCleanupRoots = [

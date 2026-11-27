@@ -6,12 +6,14 @@ import { getServerSession } from "next-auth";
 import { getAuthOptions } from "@/lib/auth";
 import { getAuthenticatedYouTubeClient } from "@/lib/channel-vault";
 import { downloadRemoteMediaToTempFile } from "@/lib/remote-clipper-bridge";
+import {
+  resolveLocalVideoFileForStudio,
+  safelyCleanupTempVideoFile,
+} from "@/lib/youtube-studio-browser";
 
 export const dynamic = "force-dynamic";
 
 const DOWNLOADS_DIR = path.join(process.cwd(), "downloads");
-const CLIPPER_PROJECT_DIR = path.resolve(process.cwd(), "..", "Vdo to clip multi");
-const CLIPPER_OUTPUT_DIR = path.join(CLIPPER_PROJECT_DIR, "output_clips");
 const THUMBNAILS_DIR = path.join(process.cwd(), "thumbnails");
 
 type LocalUploadJobItem = {
@@ -29,23 +31,6 @@ type LocalUploadJobItem = {
   deleteFileAfterUpload?: boolean;
   thumbnailDataUrl?: string | null;
 };
-
-function resolveLocalVideoFile(
-  source: LocalUploadJobItem["source"],
-  filename: string
-): string | null {
-  const safeName = path.basename(filename);
-  const baseDir =
-    source === "clipper"
-      ? CLIPPER_OUTPUT_DIR
-      : source === "clipper_root"
-      ? CLIPPER_PROJECT_DIR
-      : DOWNLOADS_DIR;
-  const fullPath = path.resolve(baseDir, safeName);
-  if (!fullPath.startsWith(path.resolve(baseDir))) return null;
-  if (!fs.existsSync(fullPath)) return null;
-  return fullPath;
-}
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession(getAuthOptions());
@@ -80,7 +65,7 @@ export async function POST(request: NextRequest) {
 
     for (const item of items) {
       let tempPulledRemotePath: string | null = null;
-      let videoFilePath = resolveLocalVideoFile(item.source, item.filename);
+      let videoFilePath = resolveLocalVideoFileForStudio(item.source, item.filename);
       if (!videoFilePath) {
         tempPulledRemotePath = await downloadRemoteMediaToTempFile(
           item.source,
@@ -181,32 +166,10 @@ export async function POST(request: NextRequest) {
           }
 
           // Zero-Footprint PC Disk Protection: auto-delete temporary exported video file right after YouTube upload succeeds
-          let deletedTempFile = false;
-          if (item.deleteFileAfterUpload === true) {
-            try {
-              const resolvedPath = path.resolve(videoFilePath);
-              const allowedCleanupRoots = [
-                path.resolve(DOWNLOADS_DIR),
-                path.resolve(CLIPPER_OUTPUT_DIR),
-              ];
-              const isInsideAllowed = allowedCleanupRoots.some((root) =>
-                resolvedPath.startsWith(root + path.sep)
-              );
-              if (isInsideAllowed && fs.existsSync(resolvedPath)) {
-                fs.unlinkSync(resolvedPath);
-                deletedTempFile = true;
-                // Also remove companion .info.json if this was a final_ temporary export
-                if (path.basename(resolvedPath).startsWith("final_")) {
-                  const metaPath = resolvedPath.replace(/\.[^/.]+$/, ".info.json");
-                  if (fs.existsSync(metaPath)) {
-                    fs.unlinkSync(metaPath);
-                  }
-                }
-              }
-            } catch (cleanupErr) {
-              console.warn("Temp exported video cleanup warning:", cleanupErr);
-            }
-          }
+          const deletedTempFile =
+            item.deleteFileAfterUpload === true
+              ? safelyCleanupTempVideoFile(videoFilePath)
+              : false;
 
           results.push({
             localId: item.id,

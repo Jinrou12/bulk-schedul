@@ -77,12 +77,11 @@ export async function getAuthenticatedYouTubeClient(options: {
 
   let accessToken = target?.accessToken || options.fallbackAccessToken || "";
 
-  // Refresh if expired and refreshToken is available
+  // Refresh if expired (or missing expiry timestamp) and refreshToken is available
   if (
     target &&
     target.refreshToken &&
-    target.accessTokenExpires &&
-    Date.now() > target.accessTokenExpires - 60_000
+    (!target.accessTokenExpires || Date.now() > target.accessTokenExpires - 60_000)
   ) {
     try {
       syncLocalEnvFromDisk();
