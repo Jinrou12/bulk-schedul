@@ -4,6 +4,10 @@ import os from "os";
 import path from "path";
 import { execFileSync, spawn } from "child_process";
 import { LocalVideoFile } from "@/app/api/pipeline/download/route";
+import {
+  clearRemoteClipperClips,
+  fetchRemoteClipperState,
+} from "@/lib/remote-clipper-bridge";
 
 export const dynamic = "force-dynamic";
 
@@ -43,7 +47,6 @@ function resolvePythonExecutable(): string | null {
     candidates.push(process.env.PYTHON_BIN);
   }
 
-  // Check standard user/system Python installations on Windows before PATH stubs
   const localAppData = process.env.LOCALAPPDATA || "";
   const userProfile = process.env.USERPROFILE || "";
   for (const base of [
@@ -180,7 +183,6 @@ async function startClipperServerAndWait(
 function listClipperVideos(): LocalVideoFile[] {
   const results: LocalVideoFile[] = [];
 
-  // 1. Scan output_clips directory
   if (fs.existsSync(CLIPPER_OUTPUT_DIR)) {
     const files = fs
       .readdirSync(CLIPPER_OUTPUT_DIR)
@@ -211,7 +213,6 @@ function listClipperVideos(): LocalVideoFile[] {
     }
   }
 
-  // 2. Also scan root of Vdo to clip multi for sample/working MP4s if any
   if (fs.existsSync(CLIPPER_PROJECT_DIR)) {
     const rootFiles = fs
       .readdirSync(CLIPPER_PROJECT_DIR)
@@ -248,27 +249,108 @@ function listClipperVideos(): LocalVideoFile[] {
   );
 }
 
-export async function GET(request: NextRequest) {
-  const folderExists = fs.existsSync(path.join(CLIPPER_PROJECT_DIR, "api.py"));
-  let serverOnline = await checkClipperServerOnline();
+let cachedStretchBugCheck: {
+  url: string;
+  detected: boolean;
+  checkedAt: number;
+} | null = null;
 
-  // Silent Auto-Wake on PC Server when any browser/client opens the Studio or Stage 2!
-  const shouldAutoStart = request.nextUrl.searchParams.get("autostart") === "1";
-  if (!serverOnline && folderExists && shouldAutoStart) {
-    serverOnline = await startClipperServerAndWait(12000, 350);
+async function checkClipperStretchBugStatus(
+  serverUrl: string,
+  forceRefresh = false
+): Promise<boolean> {
+  const cleanBase = serverUrl.replace(/\/+$/, "");
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    cachedStretchBugCheck &&
+    cachedStretchBugCheck.url === cleanBase &&
+    now - cachedStretchBugCheck.checkedAt < 15_000
+  ) {
+    return cachedStretchBugCheck.detected;
   }
 
-  const clips = listClipperVideos();
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const res = await fetch(`${cleanBase}/app.js`, {
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return false;
+    const text = await res.text();
+    const detected = text.includes('getElementById("studioVideoPlayer")');
+    cachedStretchBugCheck = { url: cleanBase, detected, checkedAt: now };
+    return detected;
+  } catch {
+    return false;
+  }
+}
+
+export async function GET(request: NextRequest) {
+  const folderExists = fs.existsSync(path.join(CLIPPER_PROJECT_DIR, "api.py"));
+  const shouldAutoStart = request.nextUrl.searchParams.get("autostart") === "1";
+  const includeOld = request.nextUrl.searchParams.get("includeOld") === "1";
+  const forceStretchCheck = request.nextUrl.searchParams.get("checkStretch") === "1";
   const lanIps = getServerLanIps();
 
+  if (folderExists) {
+    let serverOnline = await checkClipperServerOnline();
+    if (!serverOnline && shouldAutoStart) {
+      serverOnline = await startClipperServerAndWait(12000, 350);
+    }
+    const stretchBugDetected = serverOnline
+      ? await checkClipperStretchBugStatus("http://127.0.0.1:5000", forceStretchCheck)
+      : false;
+
+    return NextResponse.json({
+      folderExists: true,
+      isRemoteServer: false,
+      remoteHost: null,
+      clipperDir: CLIPPER_PROJECT_DIR,
+      outputDir: CLIPPER_OUTPUT_DIR,
+      serverOnline,
+      serverUrl: "http://localhost:5000",
+      stretchBugDetected,
+      lanIps,
+      staleClipsCount: 0,
+      clips: listClipperVideos(),
+    });
+  }
+
+  const remote = await fetchRemoteClipperState(shouldAutoStart, includeOld);
+  if (remote) {
+    const stretchBugDetected = remote.serverOnline
+      ? await checkClipperStretchBugStatus(remote.serverUrl, forceStretchCheck)
+      : false;
+    return NextResponse.json({
+      folderExists: true,
+      isRemoteServer: true,
+      remoteHost: remote.remoteHost,
+      clipperDir: `http://${remote.remoteHost}:5000`,
+      outputDir: `http://${remote.remoteHost}:5000/output_clips`,
+      serverOnline: remote.serverOnline,
+      serverUrl: remote.serverUrl,
+      stretchBugDetected,
+      lanIps,
+      staleClipsCount: remote.staleClipsCount,
+      clips: remote.clips,
+    });
+  }
+
   return NextResponse.json({
-    folderExists,
+    folderExists: false,
+    isRemoteServer: false,
+    remoteHost: null,
     clipperDir: CLIPPER_PROJECT_DIR,
     outputDir: CLIPPER_OUTPUT_DIR,
-    serverOnline,
+    serverOnline: false,
     serverUrl: "http://localhost:5000",
+    stretchBugDetected: false,
     lanIps,
-    clips,
+    staleClipsCount: 0,
+    clips: [],
   });
 }
 
@@ -278,21 +360,74 @@ export async function POST(request: NextRequest) {
     const action = body?.action;
 
     if (action === "start_server") {
-      if (!fs.existsSync(path.join(CLIPPER_PROJECT_DIR, "api.py"))) {
-        return NextResponse.json(
-          { error: "Khmer Video Clipper Pro directory not found on this PC" },
-          { status: 404 }
-        );
+      if (fs.existsSync(path.join(CLIPPER_PROJECT_DIR, "api.py"))) {
+        const onlineNow = await startClipperServerAndWait();
+        return NextResponse.json({
+          serverOnline: onlineNow,
+          isRemoteServer: false,
+          serverUrl: "http://localhost:5000",
+          lanIps: getServerLanIps(),
+          message: onlineNow
+            ? "បានបើក Khmer Video Clipper Pro ស្ងាត់ៗលើ Port 5000 រួចរាល់!"
+            : "បានបញ្ជាបើក Clipper Pro ប៉ុន្តែ Port 5000 មិនទាន់ឆ្លើយតបទាន់ពេល (សូមសាកល្បងម្ដងទៀត)។",
+        });
       }
 
-      const onlineNow = await startClipperServerAndWait();
+      const remote = await fetchRemoteClipperState(true, false);
+      if (remote) {
+        return NextResponse.json({
+          serverOnline: remote.serverOnline,
+          isRemoteServer: true,
+          remoteHost: remote.remoteHost,
+          serverUrl: remote.serverUrl,
+          lanIps: getServerLanIps(),
+          message: remote.serverOnline
+            ? `បានភ្ជាប់ និងបើក Clipper Pro លើ PC Server (${remote.remoteHost}:5000) ដោយស្វ័យប្រវត្តិ!`
+            : `រកឃើញ PC Server (${remote.remoteHost}) ប៉ុន្តែ Port 5000 មិនទាន់ឆ្លើយតបទេ។`,
+        });
+      }
 
+      return NextResponse.json(
+        {
+          error:
+            "រកមិនឃើញម៉ាស៊ីន PC Server (Port 5000) នៅក្នុងវង់ Wi-Fi នេះទេ។ សូមប្រាកដថា PC Server កំពុងបើកដំណើរការ។",
+        },
+        { status: 404 }
+      );
+    }
+
+    if (action === "delete_clip" || action === "clear_clips") {
+      const targetFilename =
+        typeof body?.filename === "string" ? path.basename(body.filename) : undefined;
+
+      if (fs.existsSync(CLIPPER_OUTPUT_DIR)) {
+        let deleted = 0;
+        const files = fs
+          .readdirSync(CLIPPER_OUTPUT_DIR)
+          .filter((f) => /\.(mp4|webm|mov)$/i.test(f));
+        for (const f of files) {
+          if (targetFilename && f !== targetFilename) continue;
+          const full = path.resolve(CLIPPER_OUTPUT_DIR, f);
+          if (full.startsWith(path.resolve(CLIPPER_OUTPUT_DIR)) && fs.existsSync(full)) {
+            fs.unlinkSync(full);
+            deleted += 1;
+          }
+        }
+        return NextResponse.json({
+          success: true,
+          removedCount: deleted,
+          clips: listClipperVideos(),
+        });
+      }
+
+      const cleared = await clearRemoteClipperClips(targetFilename);
+      const remote = await fetchRemoteClipperState(false, false);
       return NextResponse.json({
-        serverOnline: onlineNow,
-        lanIps: getServerLanIps(),
-        message: onlineNow
-          ? "បានបើក Khmer Video Clipper Pro ស្ងាត់ៗលើ Port 5000 រួចរាល់!"
-          : "បានបញ្ជាបើក Clipper Pro ប៉ុន្តែ Port 5000 មិនទាន់ឆ្លើយតបទាន់ពេល (សូមសាកល្បងម្ដងទៀត)។",
+        success: true,
+        removedCount: cleared.removedCount,
+        remoteDeleted: cleared.remoteDeleted,
+        staleClipsCount: remote?.staleClipsCount || 0,
+        clips: remote?.clips || [],
       });
     }
 

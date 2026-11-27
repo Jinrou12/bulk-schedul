@@ -38,6 +38,13 @@ import {
   renderVideoTextOverlayPngDataUrl,
   compositePreviewImageDataUrl,
 } from "@/lib/thumbnail-canvas";
+import GrowthStudioPanel, {
+  type GrowthStudioChannelOption,
+} from "@/components/GrowthStudioPanel";
+import type {
+  ChannelNicheId,
+  SeoRewritePackage,
+} from "@/lib/youtube-growth-engine";
 
 type ChannelInfo = {
   id: string;
@@ -72,7 +79,7 @@ type LocalClipItem = {
   madeForKids?: boolean;
 };
 
-type PipelineStage = 1 | 2 | 3 | 4;
+type PipelineStage = 1 | 2 | 3 | 4 | 5;
 type PostMode = "draft" | "public" | "unlisted" | "schedule";
 
 type FilterTab =
@@ -213,14 +220,36 @@ function createBridgeRequestId(prefix: string): string {
   return `${prefix}_${bridgeRequestSeq}`;
 }
 
+let activeClipperOriginRef = "http://localhost:5000";
+
+function setActiveClipperOrigin(serverUrl?: string): string {
+  if (typeof serverUrl === "string" && serverUrl.startsWith("http")) {
+    try {
+      const u = new URL(serverUrl);
+      activeClipperOriginRef = u.origin;
+      return activeClipperOriginRef;
+    } catch {
+      // ignore invalid url
+    }
+  }
+  return activeClipperOriginRef;
+}
+
 function getClipperBaseOrigin(): string {
+  if (activeClipperOriginRef && activeClipperOriginRef !== "http://localhost:5000") {
+    return activeClipperOriginRef;
+  }
   if (typeof window === "undefined") return "http://localhost:5000";
   const host = window.location.hostname || "localhost";
   return `http://${host}:5000`;
 }
 
 function isAllowedClipperOrigin(origin: string): boolean {
-  if (origin === "http://localhost:5000" || origin === "http://127.0.0.1:5000") {
+  if (
+    origin === "http://localhost:5000" ||
+    origin === "http://127.0.0.1:5000" ||
+    origin === activeClipperOriginRef
+  ) {
     return true;
   }
   if (typeof window !== "undefined") {
@@ -230,13 +259,16 @@ function isAllowedClipperOrigin(origin: string): boolean {
   return false;
 }
 
-function rewriteClipperUrlToCurrentHost(rawUrl: string): string {
-  if (typeof window === "undefined") return rawUrl;
+function rewriteClipperUrlToCurrentHost(
+  rawUrl: string,
+  preferredOrigin?: string
+): string {
   try {
+    const base = new URL(preferredOrigin || getClipperBaseOrigin());
     const parsed = new URL(rawUrl);
-    parsed.hostname = window.location.hostname || "localhost";
-    parsed.port = "5000";
-    parsed.protocol = "http:";
+    parsed.protocol = base.protocol;
+    parsed.hostname = base.hostname;
+    parsed.port = base.port || "5000";
     return parsed.toString();
   } catch {
     return rawUrl;
@@ -321,13 +353,18 @@ export default function Home() {
 
   // Stage 2: Khmer Video Clipper Pro Bridge state
   const [clipperOnline, setClipperOnline] = useState(false);
+  const [clipperRemoteHost, setClipperRemoteHost] = useState<string | null>(null);
+  const [clipperStretchBugDetected, setClipperStretchBugDetected] = useState(false);
+  const [checkingClipperStretch, setCheckingClipperStretch] = useState(false);
+  const [stage4PlayingIds, setStage4PlayingIds] = useState<Record<string, boolean>>({});
+  const [staleClipperCount, setStaleClipperCount] = useState(0);
   const [clipperFolderExists, setClipperFolderExists] = useState<boolean | null>(null);
   const [serverLanIps, setServerLanIps] = useState<string[]>([]);
   const [clipperClips, setClipperClips] = useState<LocalClipItem[]>([]);
   const [loadingClipper, setLoadingClipper] = useState(false);
   const [showEmbeddedClipper, setShowEmbeddedClipper] = useState(true);
   const [clipperIframeUrl, setClipperIframeUrl] = useState(
-    "http://localhost:5000/?mode=youtube&v=97#screen3"
+    "http://localhost:5000/?mode=youtube&v=98#screen3"
   );
   const clipperIframeRef = useRef<HTMLIFrameElement | null>(null);
   const [clipperLiveFrames, setClipperLiveFrames] = useState<
@@ -426,6 +463,43 @@ export default function Home() {
   });
 
   // Stage 4: Post Mode (Draft / Public / Unlisted / Schedule) & Smart Auto-Scheduler
+  const [seoRewritePkg, setSeoRewritePkg] = useState<SeoRewritePackage | null>(null);
+  const [loadingSeoRewrite, setLoadingSeoRewrite] = useState(false);
+  const [channelBoostStrategy, setChannelBoostStrategy] = useState<{
+    niche: ChannelNicheId;
+    defaultPlaylistName: string;
+    defaultPinnedComment: string;
+    autoImportEndScreen: boolean;
+  }>({
+    niche: "dhamma",
+    defaultPlaylistName: "",
+    defaultPinnedComment: "",
+    autoImportEndScreen: true,
+  });
+  const [enableStage4AutoBoost, setEnableStage4AutoBoost] = useState(true);
+
+  useEffect(() => {
+    const cid = studioBrowser.channelId || selectedChannelId;
+    const cname = studioBrowser.channelName || "";
+    if (!cid) return;
+    fetch(
+      `/api/youtube/growth?channelId=${encodeURIComponent(
+        cid
+      )}&channelName=${encodeURIComponent(cname)}`
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.config) {
+          setChannelBoostStrategy({
+            niche: data.config.niche,
+            defaultPlaylistName: data.config.defaultPlaylistName || "",
+            defaultPinnedComment: data.config.defaultPinnedComment || "",
+            autoImportEndScreen: data.config.autoImportEndScreen !== false,
+          });
+        }
+      })
+      .catch(() => {});
+  }, [studioBrowser.channelId, studioBrowser.channelName, selectedChannelId]);
   const [postMode, setPostMode] = useState<PostMode>("schedule");
   const [autoDeleteTempAfterUpload, setAutoDeleteTempAfterUpload] = useState(true);
   const [stage4ExportStatus, setStage4ExportStatus] = useState<string>("");
@@ -1337,20 +1411,34 @@ export default function Home() {
       }
       if (clipRes.ok) {
         const clipData = await clipRes.json();
+        if (typeof clipData.serverUrl === "string" && clipData.serverUrl) {
+          const nextOrigin = setActiveClipperOrigin(clipData.serverUrl);
+          setClipperIframeUrl((prev) =>
+            rewriteClipperUrlToCurrentHost(prev, nextOrigin)
+          );
+        }
+        setClipperRemoteHost(
+          typeof clipData.remoteHost === "string" ? clipData.remoteHost : null
+        );
         setClipperOnline(Boolean(clipData.serverOnline));
+        setClipperStretchBugDetected(Boolean(clipData.stretchBugDetected));
         if (typeof clipData.folderExists === "boolean") {
           setClipperFolderExists(clipData.folderExists);
         }
         if (Array.isArray(clipData.lanIps)) {
           setServerLanIps(clipData.lanIps);
         }
+        setStaleClipperCount(Number(clipData.staleClipsCount) || 0);
         freshClipper = clipData.clips || [];
         setClipperClips(freshClipper);
       }
 
       // Auto-sync into localQueue (preserving any existing user edits to title/description/tags/thumbnail)
       const incoming = [...freshDownloads, ...freshClipper];
-      if (incoming.length > 0) {
+      if (incoming.length === 0) {
+        setLocalQueue([]);
+        setSelectedLocalIds([]);
+      } else {
         setLocalQueue((prev) => {
           const existingMap = new Map(prev.map((item) => [item.id, item]));
           const merged: LocalClipItem[] = [];
@@ -2071,9 +2159,16 @@ export default function Home() {
       const isOnline = Boolean(data.serverOnline);
       setClipperOnline(isOnline);
       if (isOnline) {
+        const resolvedOrigin =
+          typeof data.serverUrl === "string" && data.serverUrl
+            ? setActiveClipperOrigin(data.serverUrl)
+            : getClipperBaseOrigin();
+        if (typeof data.remoteHost === "string") {
+          setClipperRemoteHost(data.remoteHost);
+        }
         setClipperIframeUrl((prev) => {
           try {
-            const url = new URL(rewriteClipperUrlToCurrentHost(prev));
+            const url = new URL(rewriteClipperUrlToCurrentHost(prev, resolvedOrigin));
             url.searchParams.set("t", String(Date.now()));
             return url.toString();
           } catch {
@@ -2090,6 +2185,73 @@ export default function Home() {
       addToast("error", err instanceof Error ? err.message : "Error");
     } finally {
       setLoadingClipper(false);
+    }
+  };
+
+  const handleClearClipperClips = async (targetFilename?: string) => {
+    setLoadingClipper(true);
+    try {
+      const res = await fetch("/api/pipeline/clipper", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          targetFilename
+            ? { action: "delete_clip", filename: targetFilename }
+            : { action: "clear_clips" }
+        ),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to clear clips");
+      await fetchLocalPipelineAssets();
+      addToast(
+        "success",
+        targetFilename
+          ? `🧹 បានដកឃ្លីប "${targetFilename}" ចេញពីបញ្ជីរួចរាល់!`
+          : `🧹 បានសម្អាតឃ្លីបសល់ចាស់ៗរួចរាល់!`
+      );
+    } catch (err: unknown) {
+      addToast("error", err instanceof Error ? err.message : "Error clearing clips");
+    } finally {
+      setLoadingClipper(false);
+    }
+  };
+
+  const handleRecheckClipperStretchStatus = async () => {
+    setCheckingClipperStretch(true);
+    try {
+      const res = await fetch("/api/pipeline/clipper?checkStretch=1", {
+        cache: "no-store",
+      });
+      if (!res.ok) throw new Error("មិនអាចពិនិត្យ Clipper Pro Server បានទេ");
+      const data = await res.json();
+      const stillBuggy = Boolean(data.stretchBugDetected);
+      setClipperStretchBugDetected(stillBuggy);
+      if (stillBuggy) {
+        addToast(
+          "error",
+          `⚠️ PC Server (${data.remoteHost || "localhost"}:5000) មិនទាន់បានជួសជុលទេ — សូមចុច Fix-Clipper-Stretch.bat លើ PC Server សិន!`
+        );
+      } else {
+        // Auto-bust Clipper iframe cache so it immediately loads the patched app.js!
+        const origin =
+          typeof data.serverUrl === "string" && data.serverUrl
+            ? setActiveClipperOrigin(data.serverUrl)
+            : getClipperBaseOrigin();
+        setClipperIframeUrl(
+          `${origin}/?mode=youtube&v=${Date.now()}#screen3`
+        );
+        addToast(
+          "success",
+          "✅ បានផ្ទៀងផ្ទាត់៖ Clipper Pro ជួសជុលកំហុសវីដេអូទ្រាយរួចរាល់ ១០០%! អាច Export ស្អាតបានហើយ!"
+        );
+      }
+    } catch (err: unknown) {
+      addToast(
+        "error",
+        err instanceof Error ? err.message : "Error checking Clipper Pro status"
+      );
+    } finally {
+      setCheckingClipperStretch(false);
     }
   };
 
@@ -2783,7 +2945,10 @@ export default function Home() {
         if (savedOverlay) {
           setTextOverlayConfig(savedOverlay);
         } else {
-          const isAlreadyBurned = found.id.includes("final_");
+          const isAlreadyBurned =
+            found.id.includes("final_") ||
+            found.id.includes("dharma_16x9_") ||
+            /^clipper_Clip_\d+/i.test(found.id);
           const initialOverlay = createDefaultVideoTextOverlayConfig(found.title);
           if (isAlreadyBurned) initialOverlay.enabled = false;
           setTextOverlayConfig(initialOverlay);
@@ -3254,6 +3419,14 @@ export default function Home() {
           item.useCustomThumbnail && item.thumbnailUrl?.startsWith("data:image/")
             ? item.thumbnailUrl
             : null,
+        playlistName: enableStage4AutoBoost
+          ? channelBoostStrategy.defaultPlaylistName || null
+          : null,
+        autoImportEndScreen:
+          enableStage4AutoBoost && channelBoostStrategy.autoImportEndScreen,
+        pinnedCommentText: enableStage4AutoBoost
+          ? channelBoostStrategy.defaultPinnedComment || null
+          : null,
       }));
 
       // PATH A: Silent Background or Visible Chrome YouTube Studio Automation with Real-Time NDJSON Live Log Stream
@@ -5074,6 +5247,22 @@ export default function Home() {
             </div>
           </div>
         </button>
+
+        <button
+          type="button"
+          className={`stage-step-btn ${activeStage === 5 ? "active-stage" : ""}`}
+          onClick={() => setActiveStage(5)}
+        >
+          <div className="stage-num-circle">៥</div>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: "0.94rem" }}>
+              វិភាគ & យុទ្ធសាស្ត្រ
+            </div>
+            <div style={{ fontSize: "0.75rem", opacity: 0.78 }}>
+              Audit • គូប្រជែង • CTR
+            </div>
+          </div>
+        </button>
       </div>
 
       {error && (
@@ -5358,7 +5547,11 @@ export default function Home() {
                   <span
                     className={`badge ${clipperOnline ? "badge-public" : "badge-unlisted"}`}
                   >
-                    {clipperOnline ? "● Online (Port 5000)" : "○ Offline"}
+                    {clipperOnline
+                      ? clipperRemoteHost
+                        ? `● Online (PC Server ${clipperRemoteHost}:5000)`
+                        : "● Online (Port 5000)"
+                      : "○ Offline"}
                   </span>
                 </div>
                 <p className="studio-section-sub">
@@ -5384,6 +5577,17 @@ export default function Home() {
                 >
                   ↻ ស្កេនឃ្លីបថ្មី
                 </button>
+                {(clipperClips.length > 0 || staleClipperCount > 0) && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-secondary"
+                    onClick={() => handleClearClipperClips()}
+                    disabled={loadingClipper}
+                    title="សម្អាតឃ្លីបចាស់ៗចេញពីបញ្ជី និង PC Server"
+                  >
+                    🧹 សម្អាតឃ្លីប ({clipperClips.length || staleClipperCount})
+                  </button>
+                )}
                 <a
                   href={clipperIframeUrl}
                   target="_blank"
@@ -5581,6 +5785,38 @@ export default function Home() {
                     </button>
                   </div>
                 </div>
+
+                {clipperStretchBugDetected && (
+                  <div
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: "10px",
+                      padding: "10px 14px",
+                      marginBottom: "8px",
+                      borderRadius: "10px",
+                      background: "rgba(245, 158, 11, 0.14)",
+                      border: "1px solid rgba(245, 158, 11, 0.45)",
+                      color: "#fde68a",
+                      fontSize: "0.8rem",
+                    }}
+                  >
+                    <span>
+                      ⚠️ <strong>រកឃើញកំហុសវីដេអូឈរ (9:16) ទ្រាយផ្ដេកលើ PC Server ({clipperRemoteHost || "localhost"}:5000)៖</strong>{" "}
+                      សូមចុច <code>Fix-Clipper-Stretch.bat</code> លើ PC Server តែ ១ ដង រួចចុច «ពិនិត្យម្ដងទៀត» មុន Export!
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      disabled={checkingClipperStretch}
+                      onClick={handleRecheckClipperStretchStatus}
+                    >
+                      {checkingClipperStretch ? "⏳ កំពុងពិនិត្យ..." : "↻ ពិនិត្យម្ដងទៀត"}
+                    </button>
+                  </div>
+                )}
 
                 {showEmbeddedClipper ? (
                   clipperOnline ? (
@@ -5846,6 +6082,16 @@ export default function Home() {
                 >
                   ↻ ស្កេនវីដេអូថ្មីពីផ្ទាំង ២
                 </button>
+                {(clipperClips.length > 0 || staleClipperCount > 0) && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-secondary"
+                    onClick={() => handleClearClipperClips()}
+                    disabled={loadingClipper}
+                  >
+                    🧹 សម្អាតឃ្លីប ({clipperClips.length || staleClipperCount})
+                  </button>
+                )}
                 {localQueue.length === 0 && (downloadedFiles.length > 0 || clipperClips.length > 0) && (
                   <button
                     type="button"
@@ -6321,6 +6567,22 @@ export default function Home() {
                         <span style={{ color: "#fbbf24", fontWeight: 700 }}>
                           X: {textOverlayConfig.posX}% • Y: {textOverlayConfig.posY}%
                         </span>
+                        {textOverlayConfig.posY > 74 && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-secondary"
+                            style={{
+                              padding: "2px 8px",
+                              fontSize: "0.7rem",
+                              color: "#fde68a",
+                              borderColor: "rgba(245, 158, 11, 0.5)",
+                            }}
+                            title="អក្សរនៅទាបជាង 74% អាចជាប់របារក្រហម Play/Pause លើ YouTube"
+                            onClick={() => updateTextOverlayConfig({ posY: 68 })}
+                          >
+                            ⬆️ លើកអក្សរមក 68% (ផុតរបារ YouTube)
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -6405,6 +6667,103 @@ export default function Home() {
                             )}
                           </div>
                         )}
+                      </div>
+
+                      {/* PHASE 2: MOBILE FEED THUMBNAIL SIMULATOR (REAL 168x94 PHONE READABILITY CHECK) */}
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "12px",
+                          padding: "10px 12px",
+                          borderRadius: "10px",
+                          background: "rgba(15, 23, 42, 0.7)",
+                          border: "1px solid rgba(99, 102, 241, 0.25)",
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <div
+                          style={{
+                            position: "relative",
+                            width: "168px",
+                            aspectRatio: "16 / 9",
+                            borderRadius: "8px",
+                            overflow: "hidden",
+                            background: "#000",
+                            flexShrink: 0,
+                            border: "1px solid rgba(255,255,255,0.14)",
+                          }}
+                        >
+                          {showingStage3MaskedSnap && activeStage3LiveSnap?.dataUrl ? (
+                            /* eslint-disable-next-line @next/next/no-img-element */
+                            <img
+                              src={activeStage3LiveSnap.dataUrl}
+                              alt="Mobile preview"
+                              style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                            />
+                          ) : (
+                            <video
+                              src={activeStage3Item.streamUrl}
+                              muted
+                              preload="metadata"
+                              style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                            />
+                          )}
+                          {textOverlayConfig.enabled && textOverlayPreviewUrl && (
+                            /* eslint-disable-next-line @next/next/no-img-element */
+                            <img
+                              src={textOverlayPreviewUrl}
+                              alt="Overlay mobile preview"
+                              style={{
+                                position: "absolute",
+                                inset: 0,
+                                width: "100%",
+                                height: "100%",
+                                objectFit: "fill",
+                                pointerEvents: "none",
+                              }}
+                            />
+                          )}
+                          <span
+                            style={{
+                              position: "absolute",
+                              bottom: "4px",
+                              right: "4px",
+                              background: "rgba(0,0,0,0.85)",
+                              color: "#fff",
+                              fontSize: "0.62rem",
+                              padding: "1px 4px",
+                              borderRadius: "3px",
+                              fontWeight: 700,
+                            }}
+                          >
+                            10:00
+                          </span>
+                        </div>
+                        <div style={{ flex: 1, minWidth: "180px" }}>
+                          <div style={{ fontSize: "0.7rem", color: "#7dd3fc", fontWeight: 700, marginBottom: "3px" }}>
+                            📱 មើលគំរូទំហំតូចលើអេក្រង់ទូរស័ព្ទ (Mobile Feed CTR Check)
+                          </div>
+                          <div
+                            style={{
+                              fontSize: "0.8rem",
+                              fontWeight: 700,
+                              lineHeight: 1.35,
+                              display: "-webkit-box",
+                              WebkitLineClamp: 2,
+                              WebkitBoxOrient: "vertical",
+                              overflow: "hidden",
+                              color: "#f8fafc",
+                            }}
+                          >
+                            {activeStage3Item.title || "មិនទាន់មានចំណងជើង"}
+                          </div>
+                          <div style={{ fontSize: "0.7rem", marginTop: "4px", color: /#\S+/.test(activeStage3Item.title || "") ? "#fca5a5" : "#6ee7b7" }}>
+                            {/#\S+/.test(activeStage3Item.title || "")
+                              ? "⚠️ ចំណងជើងមាន #hashtag បែប TikTok! ចុចផ្ទាំង «✏️ ចំណងជើង & Tags» ➔ ប្រើ 1-Click SEO Rewriter"
+                              : `✓ ប្រវែងចំណងជើង ${(activeStage3Item.title || "").length} តួអក្សរ • អានច្បាស់លើទូរស័ព្ទ`}
+                          </div>
+                        </div>
                       </div>
 
                       <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
@@ -6604,6 +6963,19 @@ export default function Home() {
                         checked={textOverlayConfig.enabled}
                         onChange={(e) =>
                           updateTextOverlayConfig({ enabled: e.target.checked })
+                        }
+                      />
+                    </label>
+
+                    <label className="studio-toggle-row">
+                      <span style={{ fontSize: "0.8rem", fontWeight: 600 }}>
+                        🌑 ស្រមោលងងឹតក្រោមអក្សរ (Auto Dark Scrim — បង្កើន CTR)
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(textOverlayConfig.darkScrimEnabled)}
+                        onChange={(e) =>
+                          updateTextOverlayConfig({ darkScrimEnabled: e.target.checked })
                         }
                       />
                     </label>
@@ -7296,6 +7668,123 @@ export default function Home() {
                     {stage3MetaMode === "single" ? (
                       activeStage3Item ? (
                         <>
+                          {/* PHASE 2: 1-CLICK YOUTUBE SEO REWRITER */}
+                          <div
+                            style={{
+                              padding: "10px",
+                              borderRadius: "10px",
+                              background: "rgba(99, 102, 241, 0.12)",
+                              border: "1px solid rgba(99, 102, 241, 0.35)",
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: "8px",
+                            }}
+                          >
+                            <button
+                              type="button"
+                              className="btn btn-sm studio-btn-amber"
+                              style={{ width: "100%" }}
+                              disabled={loadingSeoRewrite}
+                              onClick={async () => {
+                                setLoadingSeoRewrite(true);
+                                try {
+                                  const chName =
+                                    studioBrowser.channelName ||
+                                    activeChannel?.title ||
+                                    "";
+                                  const res = await fetch("/api/youtube/growth", {
+                                    method: "POST",
+                                    headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({
+                                      action: "rewrite_seo",
+                                      rawTitle: activeStage3Item.title,
+                                      channelName: chName,
+                                      niche: channelBoostStrategy.niche,
+                                    }),
+                                  });
+                                  const data = await res.json();
+                                  if (!res.ok || !data.seo) {
+                                    throw new Error(data.error || "SEO Rewrite failed");
+                                  }
+                                  const seo = data.seo as SeoRewritePackage;
+                                  setSeoRewritePkg(seo);
+                                  const bestTitle = seo.titleOptions[0]?.title || activeStage3Item.title;
+                                  if (activeStage3Item.kind === "local") {
+                                    mutateLocalQueueItem(activeStage3Item.id, {
+                                      title: bestTitle,
+                                      description: seo.description,
+                                      tags: seo.tags,
+                                    });
+                                  } else {
+                                    mutateVideoChange(activeStage3Item.id, {
+                                      title: bestTitle,
+                                      description: seo.description,
+                                      tags: seo.tags,
+                                    });
+                                  }
+                                  if (seo.pinnedComments[0]) {
+                                    setChannelBoostStrategy((prev) => ({
+                                      ...prev,
+                                      defaultPinnedComment: seo.pinnedComments[0],
+                                    }));
+                                  }
+                                  addToast(
+                                    "success",
+                                    "✨ បានបំប្លែង Title + Description + Chapters + Tags + Pinned Comment ស្ដង់ដារ YouTube ជោគជ័យ!"
+                                  );
+                                } catch (err: unknown) {
+                                  addToast(
+                                    "error",
+                                    err instanceof Error ? err.message : "SEO Rewrite failed"
+                                  );
+                                } finally {
+                                  setLoadingSeoRewrite(false);
+                                }
+                              }}
+                            >
+                              {loadingSeoRewrite
+                                ? "⏳ កំពុងបង្កើត YouTube SEO..."
+                                : "✨ បំប្លែងជា YouTube SEO (Title + Desc + Tags + Comment)"}
+                            </button>
+
+                            {seoRewritePkg && (
+                              <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
+                                <div style={{ fontSize: "0.72rem", color: "#a5b4fc", fontWeight: 700 }}>
+                                  ជ្រើសរើសជម្រើសចំណងជើង High-CTR (ចុចដើម្បីដាក់ភ្លាម)៖
+                                </div>
+                                {seoRewritePkg.titleOptions.map((opt, i) => (
+                                  <button
+                                    key={i}
+                                    type="button"
+                                    className="btn btn-sm btn-secondary"
+                                    style={{
+                                      textAlign: "left",
+                                      fontSize: "0.73rem",
+                                      padding: "6px 8px",
+                                      whiteSpace: "normal",
+                                      lineHeight: 1.35,
+                                    }}
+                                    onClick={() => {
+                                      if (activeStage3Item.kind === "local") {
+                                        mutateLocalQueueItem(activeStage3Item.id, {
+                                          title: opt.title,
+                                        });
+                                      } else {
+                                        mutateVideoChange(activeStage3Item.id, {
+                                          title: opt.title,
+                                        });
+                                      }
+                                      addToast("success", "បានប្ដូរចំណងជើងថ្មីរួចរាល់!");
+                                    }}
+                                  >
+                                    <div style={{ fontWeight: 700, color: "#fbbf24" }}>{opt.style}</div>
+                                    <div>{opt.title}</div>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
                           <div>
                             <div className="studio-field-label">
                               <span>ចំណងជើងវីដេអូ</span>
@@ -7492,6 +7981,84 @@ export default function Home() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* STAGE 5: GROWTH INTELLIGENCE STUDIO (AUDIT, COMPETITOR SPY, STRATEGY) */}
+      {/* ===================================================================== */}
+      {activeStage === 5 && (
+        <GrowthStudioPanel
+          channels={(() => {
+            const list: GrowthStudioChannelOption[] = [];
+            const seen = new Set<string>();
+            for (const p of studioBrowser.profiles || []) {
+              if (p.channelId && !seen.has(p.channelId)) {
+                seen.add(p.channelId);
+                list.push({
+                  channelId: p.channelId,
+                  channelName: p.channelName || p.label,
+                  profileId: p.id,
+                  avatarUrl: p.channelAvatarUrl,
+                });
+              }
+              for (const bc of p.brandChannels || []) {
+                if (bc.channelId && !seen.has(bc.channelId)) {
+                  seen.add(bc.channelId);
+                  list.push({
+                    channelId: bc.channelId,
+                    channelName: bc.channelName,
+                    profileId: p.id,
+                    avatarUrl: bc.channelAvatarUrl,
+                  });
+                }
+              }
+            }
+            for (const vc of channelsList) {
+              if (vc.id && !seen.has(vc.id)) {
+                seen.add(vc.id);
+                list.push({
+                  channelId: vc.id,
+                  channelName: vc.title,
+                  avatarUrl: vc.thumbnailUrl,
+                });
+              }
+            }
+            return list;
+          })()}
+          activeChannelId={
+            studioBrowser.channelId ||
+            selectedChannelId ||
+            studioBrowser.profiles?.find((p) => p.channelId)?.channelId ||
+            ""
+          }
+          activeProfileId={activeChromeProfileId}
+          onApplyStrategyToStage4={(strat) =>
+            setChannelBoostStrategy((prev) =>
+              prev.niche === strat.niche &&
+              prev.defaultPlaylistName === strat.defaultPlaylistName &&
+              prev.defaultPinnedComment === strat.defaultPinnedComment &&
+              prev.autoImportEndScreen === strat.autoImportEndScreen
+                ? prev
+                : strat
+            )
+          }
+          onUseTopicInspiration={(title) => {
+            if (activeStage3Item) {
+              if (activeStage3Item.kind === "local") {
+                mutateLocalQueueItem(activeStage3Item.id, { title });
+              } else {
+                mutateVideoChange(activeStage3Item.id, { title });
+              }
+              setActiveStage(3);
+              setStage3Tab("metadata");
+              addToast("success", "✨ បានយកគំរូចំណងជើងចូលផ្ទាំងទី ៣ — ចុច 1-Click SEO Rewriter ដើម្បីកែសម្រួលបន្ថែម!");
+            } else {
+              navigator.clipboard?.writeText(title).catch(() => {});
+              addToast("info", `📋 បានចម្លងគំរូចំណងជើង "${title}" ចូល Clipboard ហើយ!`);
+            }
+          }}
+          onToast={addToast}
+        />
       )}
 
       {/* ===================================================================== */}
@@ -7738,6 +8305,67 @@ export default function Home() {
                   })}
                 </div>
 
+                {/* PHASE 3: NICHE PRIME-TIME PRESETS (CAMBODIA UTC+7 PEAK VELOCITY!) */}
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    gap: "6px",
+                    paddingBottom: "8px",
+                    borderBottom: "1px solid rgba(148, 163, 184, 0.16)",
+                  }}
+                >
+                  <span style={{ fontSize: "0.76rem", fontWeight: 700, color: "#fbbf24" }}>
+                    ⏰ ម៉ោងមាសប្រចាំប្រភេទឆានែល៖
+                  </span>
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    style={{ padding: "3px 10px", fontSize: "0.74rem" }}
+                    onClick={() => {
+                      setAutoConfig((prev) => ({
+                        ...prev,
+                        mode: "daily_slots",
+                        dailyTimes: ["06:00", "19:00"],
+                      }));
+                      addToast("success", "🙏 បានជ្រើសម៉ោងមាសធម្មទេសនា (06:00 ព្រឹក & 19:00 ល្ងាច)!");
+                    }}
+                  >
+                    🙏 ធម្មទេសនា (06:00, 19:00)
+                  </button>
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    style={{ padding: "3px 10px", fontSize: "0.74rem" }}
+                    onClick={() => {
+                      setAutoConfig((prev) => ({
+                        ...prev,
+                        mode: "daily_slots",
+                        dailyTimes: ["07:30", "12:00", "19:30"],
+                      }));
+                      addToast("success", "📰 បានជ្រើសម៉ោងមាសព័ត៌មាន/វិភាគ (07:30, 12:00, 19:30)!");
+                    }}
+                  >
+                    📰 ព័ត៌មាន/វិភាគ (07:30, 12:00, 19:30)
+                  </button>
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    style={{ padding: "3px 10px", fontSize: "0.74rem" }}
+                    onClick={() => {
+                      setAutoConfig((prev) => ({
+                        ...prev,
+                        mode: "daily_slots",
+                        dailyTimes: ["08:00", "13:00", "19:00"],
+                      }));
+                      addToast("success", "⚡ បានជ្រើសម៉ោងមាស Shorts (08:00, 13:00, 19:00)!");
+                    }}
+                  >
+                    ⚡ Shorts (08:00, 13:00, 19:00)
+                  </button>
+                </div>
+
                 <label
                   style={{
                     display: "flex",
@@ -7762,6 +8390,87 @@ export default function Home() {
                 </label>
               </div>
             )}
+
+            {/* PHASE 3: LATE-NIGHT PUBLIC WARNING + AUTO-BOOST STRIP */}
+            {postMode === "public" && (new Date().getHours() >= 22 || new Date().getHours() < 5) && (
+              <div
+                style={{
+                  padding: "8px 12px",
+                  marginBottom: "10px",
+                  borderRadius: "8px",
+                  background: "rgba(245, 158, 11, 0.12)",
+                  border: "1px solid rgba(245, 158, 11, 0.35)",
+                  fontSize: "0.78rem",
+                  color: "#fde68a",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "10px",
+                  flexWrap: "wrap",
+                }}
+              >
+                <span>
+                  🌙 ពេលនេះយប់ជ្រៅហើយ (ម៉ោង {new Date().getHours()}:00) — បើផុស Public Now នឹងបាត់សន្ទុះ ២ ម៉ោងដំបូង! ណែនាំឱ្យប្រើ Smart Auto-Schedule ផុសម៉ោងមាស 06:00 ព្រឹក ឬ 19:00 ល្ងាចវិញ។
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm studio-btn-amber"
+                  onClick={() => {
+                    setPostMode("schedule");
+                    setAutoConfig((prev) => ({
+                      ...prev,
+                      mode: "daily_slots",
+                      dailyTimes:
+                        channelBoostStrategy.niche === "news"
+                          ? ["07:30", "12:00", "19:30"]
+                          : ["06:00", "19:00"],
+                    }));
+                  }}
+                >
+                  ⏰ ប្ដូរទៅ Smart Auto-Schedule
+                </button>
+              </div>
+            )}
+
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "10px",
+                padding: "10px 12px",
+                marginBottom: "10px",
+                borderRadius: "10px",
+                background: "rgba(16, 185, 129, 0.08)",
+                border: "1px solid rgba(16, 185, 129, 0.28)",
+                fontSize: "0.78rem",
+              }}
+            >
+              <label style={{ display: "flex", alignItems: "center", gap: "8px", cursor: "pointer", fontWeight: 700, color: "#6ee7b7" }}>
+                <input
+                  type="checkbox"
+                  checked={enableStage4AutoBoost}
+                  onChange={(e) => setEnableStage4AutoBoost(e.target.checked)}
+                />
+                <span>
+                  🚀 Algorithm Auto-Boost ពេលផុស៖{" "}
+                  {channelBoostStrategy.defaultPlaylistName
+                    ? `📂 Playlist "${channelBoostStrategy.defaultPlaylistName}"`
+                    : "📂 Playlist (មិនទាន់ដាក់)"}{" "}
+                  • {channelBoostStrategy.autoImportEndScreen ? "🔁 End Screen" : "End Screen បិទ"}{" "}
+                  • {channelBoostStrategy.defaultPinnedComment ? "📌 Pinned Comment" : "📌 Comment (ទទេ)"}
+                </span>
+              </label>
+              <button
+                type="button"
+                className="btn btn-sm btn-secondary"
+                style={{ fontSize: "0.72rem", padding: "3px 9px" }}
+                onClick={() => setActiveStage(5)}
+              >
+                ⚙️ កែក្នុងផ្ទាំងទី ៥
+              </button>
+            </div>
 
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
               <span style={{ fontSize: "0.84rem", color: "var(--muted)" }}>
@@ -8042,6 +8751,27 @@ export default function Home() {
                         ✨ Clean Metadata (-map_metadata -1)
                       </span>
 
+                      {clipperOnline && (
+                        <span
+                          style={{
+                            padding: "3px 9px",
+                            borderRadius: "999px",
+                            fontWeight: 700,
+                            background: clipperStretchBugDetected
+                              ? "rgba(245, 158, 11, 0.2)"
+                              : "rgba(16, 185, 129, 0.14)",
+                            color: clipperStretchBugDetected ? "#fcd34d" : "#6ee7b7",
+                            border: clipperStretchBugDetected
+                              ? "1px solid rgba(245, 158, 11, 0.5)"
+                              : "1px solid rgba(16, 185, 129, 0.35)",
+                          }}
+                        >
+                          {clipperStretchBugDetected
+                            ? "⚠️ Clipper Server ត្រូវជួសជុលទ្រាយ 9:16"
+                            : "📐 សមាមាត្រ 16:9 / 9:16 ស្អាត"}
+                        </span>
+                      )}
+
                       {selectedLocalIds.some((id) => Boolean(duplicateGuardByLocalId[id])) && (
                         <span
                           style={{
@@ -8067,6 +8797,37 @@ export default function Home() {
                       {checkingPublicIp ? "⏳ ពិនិត្យ IP..." : "↻ ពិនិត្យ IP ថ្មី"}
                     </button>
                   </div>
+
+                  {clipperStretchBugDetected && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "8px",
+                        padding: "8px 10px",
+                        borderRadius: "8px",
+                        background: "rgba(245, 158, 11, 0.14)",
+                        border: "1px solid rgba(245, 158, 11, 0.42)",
+                        fontSize: "0.78rem",
+                        color: "#fde68a",
+                      }}
+                    >
+                      <span>
+                        ⚠️ <strong>ការពារវីដេអូទ្រាយ៖</strong> Clipper Pro លើ PC Server ({clipperRemoteHost || "localhost"}:5000) នៅមានកំហុស <code>studioVideoPlayer</code> ដែលធ្វើឱ្យវីដេអូឈរ 9:16 ទ្រាយផ្ដេកពេល Export! សូមចុច <code>Fix-Clipper-Stretch.bat</code> លើ PC Server តែ ១ ដង រួចចុច «ពិនិត្យស្ថានភាព»។
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        style={{ padding: "2px 8px", fontSize: "0.72rem" }}
+                        disabled={checkingClipperStretch}
+                        onClick={handleRecheckClipperStretchStatus}
+                      >
+                        {checkingClipperStretch ? "⏳..." : "↻ ពិនិត្យស្ថានភាព"}
+                      </button>
+                    </div>
+                  )}
 
                   {studioBrowser.safetyGuards?.ipGuardWarning && (
                     <div style={{ fontSize: "0.78rem", color: "#fcd34d" }}>
@@ -8417,18 +9178,63 @@ export default function Home() {
                               }}
                             />
                           ) : (
-                            <video
-                              src={item.streamUrl}
-                              controls
-                              preload="metadata"
-                              style={{
-                                width: "100%",
-                                borderRadius: "8px",
-                                aspectRatio: "16/9",
-                                background: "#000",
-                                display: "block",
-                              }}
-                            />
+                            <div style={{ position: "relative" }}>
+                              <video
+                                src={item.streamUrl}
+                                controls={Boolean(stage4PlayingIds[item.id])}
+                                preload="metadata"
+                                playsInline
+                                onPause={() =>
+                                  setStage4PlayingIds((prev) =>
+                                    prev[item.id] ? { ...prev, [item.id]: false } : prev
+                                  )
+                                }
+                                onEnded={() =>
+                                  setStage4PlayingIds((prev) =>
+                                    prev[item.id] ? { ...prev, [item.id]: false } : prev
+                                  )
+                                }
+                                style={{
+                                  width: "100%",
+                                  borderRadius: "8px",
+                                  aspectRatio: "16/9",
+                                  background: "#000",
+                                  display: "block",
+                                  objectFit: "contain",
+                                }}
+                              />
+                              {!stage4PlayingIds[item.id] && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    const vid =
+                                      e.currentTarget.parentElement?.querySelector("video");
+                                    setStage4PlayingIds((prev) => ({
+                                      ...prev,
+                                      [item.id]: true,
+                                    }));
+                                    if (vid) {
+                                      vid.play().catch(() => {});
+                                    }
+                                  }}
+                                  style={{
+                                    position: "absolute",
+                                    top: "8px",
+                                    left: "8px",
+                                    padding: "3px 9px",
+                                    borderRadius: "999px",
+                                    border: "1px solid rgba(255,255,255,0.28)",
+                                    background: "rgba(9, 13, 22, 0.78)",
+                                    color: "#f8fafc",
+                                    fontSize: "0.7rem",
+                                    fontWeight: 700,
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  ▶ ចាក់មើល
+                                </button>
+                              )}
+                            </div>
                           )}
 
                           <span

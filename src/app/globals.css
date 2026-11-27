@@ -454,7 +454,7 @@ a {
 
 #pipelineStudioRoot .pipeline-stepper {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 10px;
   margin-bottom: 16px;
   background: rgba(14, 18, 28, 0.7);

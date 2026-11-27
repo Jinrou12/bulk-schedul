@@ -17,6 +17,8 @@ import {
   type StudioProxyPoolEntry,
   type StudioProxyPoolItemWithAssignment,
 } from "./studio-proxy-manager";
+import { downloadRemoteMediaToTempFile } from "@/lib/remote-clipper-bridge";
+import type { PrivateStudioAnalyticsSnapshot } from "@/lib/youtube-growth-engine";
 
 export {
   importProxiesToPool,
@@ -128,6 +130,9 @@ export interface StudioBrowserUploadItem {
   uploadCustomThumbnail?: boolean;
   deleteFileAfterUpload?: boolean;
   thumbnailDataUrl?: string | null;
+  playlistName?: string | null;
+  autoImportEndScreen?: boolean;
+  pinnedCommentText?: string | null;
 }
 
 export interface StudioBrowserUploadResult {
@@ -1155,7 +1160,30 @@ export async function launchOrFocusStudioChrome(
     };
   }
 
-  const alreadyRunning = await isCdpAliveOnPort(profile.port);
+  let alreadyRunning = await isCdpAliveOnPort(profile.port);
+
+  // If Chrome is running invisibly (MainWindowHandle === 0, e.g. from a prior hidden background session),
+  // close the hidden instance first so we can relaunch a visible window cleanly (keeping 1 Chrome = 1 Channel).
+  if (alreadyRunning && !(await isChromeWindowVisibleOnDesktop(profile.port))) {
+    await closeStudioChromeProfile(profile.id);
+    if (process.platform === "win32" && (await isCdpAliveOnPort(profile.port))) {
+      const cleanupHiddenScript = `
+$targets = Get-CimInstance Win32_Process | Where-Object {
+  $_.CommandLine -like '*--remote-debugging-port=${profile.port}*' -and
+  $_.CommandLine -notlike '*--type=*'
+}
+foreach ($t in $targets) {
+  $p = Get-Process -Id $t.ProcessId -ErrorAction SilentlyContinue
+  if ($p -and $p.MainWindowHandle -eq [IntPtr]::Zero) {
+    Stop-Process -Id $t.ProcessId -Force -ErrorAction SilentlyContinue
+  }
+}
+`;
+      await runPowerShell(cleanupHiddenScript, 5000);
+      await sleep(500);
+    }
+    alreadyRunning = await isCdpAliveOnPort(profile.port);
+  }
 
   if (!alreadyRunning) {
     await spawnVisibleStudioChrome(executable, profile, targetUrl);
@@ -1206,7 +1234,18 @@ export async function launchOrFocusStudioChrome(
   }
 
   await sleep(700);
-  return getStudioBrowserStatus(profile.id, false);
+  const finalStatus = await getStudioBrowserStatus(profile.id, false);
+  if (
+    finalStatus.browserRunning &&
+    !(await isChromeWindowVisibleOnDesktop(profile.port))
+  ) {
+    return {
+      ...finalStatus,
+      message:
+        "⚠️ Server ពេលនេះកំពុងរត់ក្នុង AI Background Sandbox (លាក់ផ្ទាំង) ទើប Windows មិនបង្ហាញផ្ទាំង Chrome លើអេក្រង់! សូមចុច Double-Click លើ Start-Studio-Desktop.bat ដើម្បីបើក Desktop Mode នោះផ្ទាំង Chrome Login នឹងលោតឡើងភ្លាមៗ!",
+    };
+  }
+  return finalStatus;
 }
 
 export async function getStudioBrowserStatus(
@@ -1962,9 +2001,25 @@ export async function uploadItemsViaStudioBrowser(
 
     for (let idx = 0; idx < items.length; idx++) {
       const item = items[idx];
-      const videoFilePath = resolveLocalVideoFileForStudio(item.source, item.filename);
+      let tempPulledRemoteVideoPath: string | null = null;
+      let videoFilePath = resolveLocalVideoFileForStudio(item.source, item.filename);
       if (!videoFilePath) {
-        const msg = `រកមិនឃើញឯកសារវីដេអូក្នុងម៉ាស៊ីន៖ ${item.filename}`;
+        emit(
+          "info",
+          "FILE",
+          `🌐 កំពុងទាញឃ្លីប "${item.filename}" ពី PC Server មកបង្ហោះជាបណ្ដោះអាសន្ន (មិនស៊ី Storage)...`
+        );
+        tempPulledRemoteVideoPath = await downloadRemoteMediaToTempFile(
+          item.source,
+          item.filename,
+          DOWNLOADS_DIR
+        );
+        if (tempPulledRemoteVideoPath) {
+          videoFilePath = tempPulledRemoteVideoPath;
+        }
+      }
+      if (!videoFilePath) {
+        const msg = `រកមិនឃើញឯកសារវីដេអូក្នុងម៉ាស៊ីន ឬលើ PC Server៖ ${item.filename}`;
         emit("error", "FILE", `❌ [វីដេអូ ${idx + 1}/${items.length}] ${msg}`);
         errors.push({ localId: item.id, title: item.title, error: msg });
         continue;
@@ -2165,6 +2220,55 @@ export async function uploadItemsViaStudioBrowser(
           }
         }
 
+        // Optional Algorithm Booster #1: Auto-Assign Playlist (Session Time Booster!)
+        if (item.playlistName && item.playlistName.trim()) {
+          const wantedPlaylist = item.playlistName.trim();
+          try {
+            const plTrigger = page
+              .locator("ytcp-video-metadata-playlists .dropdown-trigger, ytcp-video-metadata-playlists ytcp-text-dropdown-trigger")
+              .first();
+            if (await plTrigger.isVisible().catch(() => false)) {
+              await plTrigger.scrollIntoViewIfNeeded();
+              await plTrigger.click();
+              await humanPause(700, 1100);
+              const matchedPl = await page
+                .evaluate((targetName: string) => {
+                  const lower = targetName.toLowerCase();
+                  const items = Array.from(
+                    document.querySelectorAll("ytcp-checkbox-group ytcp-ve, ytcp-playlist-dialog li, tp-yt-paper-dialog ytcp-checkbox-lit")
+                  );
+                  for (const el of items) {
+                    const txt = (el.textContent || "").trim().toLowerCase();
+                    if (txt && txt.includes(lower)) {
+                      const cb = el.querySelector('input[type="checkbox"], #checkbox') || el;
+                      (cb as HTMLElement).click();
+                      return (el.textContent || "").trim();
+                    }
+                  }
+                  return null;
+                }, wantedPlaylist)
+                .catch(() => null);
+
+              const plDoneBtn = page
+                .locator("ytcp-playlist-dialog .done-button button, ytcp-playlist-dialog ytcp-button.done-button")
+                .first();
+              if (await plDoneBtn.isVisible().catch(() => false)) {
+                await plDoneBtn.click().catch(() => plDoneBtn.click({ force: true }));
+              } else {
+                await page.keyboard.press("Escape").catch(() => {});
+              }
+              await humanPause(400, 650);
+              if (matchedPl) {
+                emit("info", "METADATA", `📂 បានបញ្ចូលវីដេអូទៅក្នុង Playlist "${matchedPl}"!`);
+              } else {
+                emit("warn", "METADATA", `⚠️ រកមិនឃើញ Playlist ឈ្មោះ "${wantedPlaylist}" ក្នុងឆានែលនេះទេ (សូមបង្កើត Playlist ឈ្មោះនេះជាមុនសិន)។`);
+              }
+            }
+          } catch {
+            // non-fatal booster
+          }
+        }
+
         const kidsRadioName = item.madeForKids
           ? "VIDEO_MADE_FOR_KIDS_MFK"
           : "VIDEO_MADE_FOR_KIDS_NOT_MFK";
@@ -2217,10 +2321,50 @@ export async function uploadItemsViaStudioBrowser(
           )
           .first();
 
+        let importedEndScreen = false;
         for (let step = 0; step < 5; step++) {
           if (await visibilityMarker.isVisible().catch(() => false)) {
             break;
           }
+
+          // Optional Algorithm Booster #2: Auto-Import End Screen on Video Elements step!
+          if (item.autoImportEndScreen && !importedEndScreen) {
+            try {
+              const importEndBtn = page
+                .locator('#import-from-video-button button, ytcp-button#import-from-video-button, button:has-text("Import from video")')
+                .first();
+              if (await importEndBtn.isVisible().catch(() => false)) {
+                const isBtnDisabled = await importEndBtn
+                  .evaluate((el) => el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true")
+                  .catch(() => true);
+                if (!isBtnDisabled) {
+                  await importEndBtn.click().catch(() => {});
+                  await humanPause(900, 1400);
+                  const firstPrevVid = page
+                    .locator("ytcp-video-pick-dialog-contents ytcp-entity-card, ytcp-video-pick-dialog-contents .video-card")
+                    .first();
+                  if (await firstPrevVid.isVisible().catch(() => false)) {
+                    await firstPrevVid.click().catch(() => {});
+                    await humanPause(800, 1200);
+                    const saveEndBtn = page
+                      .locator("#save-button button, ytcp-button#save-button")
+                      .first();
+                    if (await saveEndBtn.isVisible().catch(() => false)) {
+                      await saveEndBtn.click().catch(() => {});
+                      await humanPause(900, 1300);
+                      importedEndScreen = true;
+                      emit("info", "WIZARD", "🔁 បានភ្ជាប់ Auto End Screen (ទាញពីវីដេអូមុន) ជោគជ័យ!");
+                    }
+                  } else {
+                    await page.keyboard.press("Escape").catch(() => {});
+                  }
+                }
+              }
+            } catch {
+              // non-fatal booster
+            }
+          }
+
           const nextBtn = page.locator("#next-button button, #next-button").first();
           await nextBtn.waitFor({ state: "visible", timeout: 12000 });
           const isDisabled = await nextBtn
@@ -2405,6 +2549,76 @@ export async function uploadItemsViaStudioBrowser(
           `✅ រក្សាទុកវីដេអូលើ YouTube ជោគជ័យ!${youtubeUrl ? ` (${youtubeUrl})` : ""}`
         );
 
+        // Optional Algorithm Booster #3: Auto Pinned Comment for Public videos!
+        if (
+          !hasSchedule &&
+          item.privacyStatus === "public" &&
+          item.pinnedCommentText &&
+          item.pinnedCommentText.trim() &&
+          youtubeVideoId &&
+          browser
+        ) {
+          let watchPage: Page | null = null;
+          try {
+            const ctx = browser.contexts()[0];
+            if (ctx) {
+              emit("info", "BOOST", "💬 កំពុងបង្ហោះ និង Pin Comment ជំរុញ Engagement...");
+              watchPage = await ctx.newPage();
+              await watchPage.goto(`https://www.youtube.com/watch?v=${youtubeVideoId}`, {
+                waitUntil: "domcontentloaded",
+                timeout: 25000,
+              });
+              await humanPause(2000, 3000);
+              await watchPage.evaluate(() => window.scrollBy(0, 520));
+              await humanPause(1500, 2200);
+
+              const placeholderBox = watchPage.locator("#simplebox-placeholder").first();
+              if (await placeholderBox.isVisible().catch(() => false)) {
+                await placeholderBox.click();
+                await humanPause(500, 800);
+                const editable = watchPage.locator("#contenteditable-root").first();
+                await editable.waitFor({ state: "visible", timeout: 8000 });
+                await editable.click();
+                await watchPage.keyboard.insertText(item.pinnedCommentText.trim());
+                await humanPause(500, 900);
+                const submitBtn = watchPage.locator("#submit-button button, #submit-button").first();
+                await submitBtn.click();
+                await humanPause(2200, 3200);
+
+                // Click 3-dot action menu on the newly posted top comment -> Pin
+                const menuBtn = watchPage
+                  .locator("ytd-comment-thread-renderer #action-menu button, ytd-comment-thread-renderer yt-icon-button#button")
+                  .first();
+                if (await menuBtn.isVisible().catch(() => false)) {
+                  await menuBtn.click();
+                  await humanPause(500, 800);
+                  const pinOption = watchPage
+                    .locator('tp-yt-paper-item:has-text("Pin"), ytd-menu-navigation-item-renderer:has-text("Pin")')
+                    .first();
+                  if (await pinOption.isVisible().catch(() => false)) {
+                    await pinOption.click();
+                    await humanPause(500, 800);
+                    const confirmPinBtn = watchPage
+                      .locator('yt-confirm-dialog-renderer #confirm-button button, tp-yt-paper-dialog button:has-text("Pin")')
+                      .first();
+                    if (await confirmPinBtn.isVisible().catch(() => false)) {
+                      await confirmPinBtn.click();
+                      await humanPause(800, 1200);
+                    }
+                  }
+                }
+                emit("success", "BOOST", "📌 បានបង្ហោះ និង Pin Comment លើវីដេអូជោគជ័យ!");
+              }
+            }
+          } catch {
+            emit("warn", "BOOST", "⚠️ មិនអាច Pin Comment ភ្លាមៗបានទេ (វីដេអូអាចកំពុង Process នៅលើ YouTube)។");
+          } finally {
+            if (watchPage) {
+              await watchPage.close().catch(() => {});
+            }
+          }
+        }
+
         let deletedTempFile = false;
         if (item.deleteFileAfterUpload === true) {
           if (uploadTransfer.transferCompleted) {
@@ -2485,6 +2699,13 @@ export async function uploadItemsViaStudioBrowser(
             // ignore
           }
         }
+        if (tempPulledRemoteVideoPath && fs.existsSync(tempPulledRemoteVideoPath)) {
+          try {
+            fs.unlinkSync(tempPulledRemoteVideoPath);
+          } catch {
+            // ignore
+          }
+        }
       }
     }
   } finally {
@@ -2522,4 +2743,133 @@ export async function uploadItemsViaStudioBrowser(
     channelName: resolvedChannelName,
     profileLabel: activeProfile.label,
   };
+}
+
+export async function readStudioChannelAnalytics(
+  profileId?: string,
+  targetChannelId?: string
+): Promise<PrivateStudioAnalyticsSnapshot> {
+  const activeProfile = getStudioChromeProfile(profileId);
+  const effectiveChannelId = targetChannelId || activeProfile.channelId;
+  if (!effectiveChannelId) {
+    throw new Error("សូម Login ឆានែល YouTube ក្នុង Chrome Profile ជាមុនសិន!");
+  }
+
+  const executable = findSystemBrowserExecutable();
+  if (!executable) {
+    throw new Error("រកមិនឃើញ Google Chrome ក្នុងម៉ាស៊ីននេះទេ។");
+  }
+
+  let launchedSilent = false;
+  let browser: Browser | null = null;
+  let analyticsPage: Page | null = null;
+
+  try {
+    const alive = await isCdpAliveOnPort(activeProfile.port);
+    if (!alive) {
+      await spawnSilentBackgroundChrome(executable, activeProfile, effectiveChannelId);
+      launchedSilent = true;
+      const deadline = Date.now() + 18000;
+      while (Date.now() < deadline) {
+        if (await isCdpAliveOnPort(activeProfile.port)) break;
+        await sleep(350);
+      }
+      await sleep(800);
+    }
+
+    browser = await connectStudioCdpOnPort(activeProfile.port);
+    const ctx = browser.contexts()[0];
+    if (!ctx) throw new Error("មិនអាចភ្ជាប់ Chrome Context បានទេ។");
+
+    analyticsPage = await ctx.newPage();
+    await analyticsPage.goto(
+      `https://studio.youtube.com/channel/${effectiveChannelId}/analytics/tab-reach_viewers/period-default`,
+      { waitUntil: "domcontentloaded", timeout: 30000 }
+    );
+    await sleep(4500);
+
+    const reachMetrics = await analyticsPage.evaluate(() => {
+      const text = document.body?.innerText || "";
+      const cards = Array.from(
+        document.querySelectorAll("yta-key-metric-block, yta-metric-card, .metric-card, [role='tab']")
+      ).map((el) => (el.textContent || "").replace(/\s+/g, " ").trim());
+      return { text: text.slice(0, 12000), cards };
+    });
+
+    await analyticsPage.goto(
+      `https://studio.youtube.com/channel/${effectiveChannelId}/analytics/tab-overview/period-default`,
+      { waitUntil: "domcontentloaded", timeout: 30000 }
+    );
+    await sleep(3500);
+
+    const overviewMetrics = await analyticsPage.evaluate(() => {
+      const text = document.body?.innerText || "";
+      const cards = Array.from(
+        document.querySelectorAll("yta-key-metric-block, yta-metric-card, .metric-card, [role='tab']")
+      ).map((el) => (el.textContent || "").replace(/\s+/g, " ").trim());
+      return { text: text.slice(0, 12000), cards };
+    });
+
+    const allCards = [...reachMetrics.cards, ...overviewMetrics.cards];
+    const findMetric = (patterns: RegExp[], valueRegex: RegExp): string | null => {
+      for (const card of allCards) {
+        if (patterns.some((p) => p.test(card))) {
+          const m = card.match(valueRegex);
+          if (m?.[0]) return m[0];
+        }
+      }
+      const combined = `${reachMetrics.text}\n${overviewMetrics.text}`;
+      for (const p of patterns) {
+        const idx = combined.search(p);
+        if (idx >= 0) {
+          const slice = combined.slice(idx, idx + 120);
+          const m = slice.match(valueRegex);
+          if (m?.[0]) return m[0];
+        }
+      }
+      return null;
+    };
+
+    const ctrPercent28d = findMetric(
+      [/impressions\s*click-through\s*rate/i, /click-through\s*rate/i, /ctr/i],
+      /\d+(?:\.\d+)?%/
+    );
+    const impressions28d = findMetric(
+      [/impressions(?!\s*click)/i],
+      /\b\d[\d.,]*\s*[KMB]?\b/i
+    );
+    const views28d = findMetric([/\bviews\b/i], /\b\d[\d.,]*\s*[KMB]?\b/i);
+    const watchTimeHours28d = findMetric([/watch\s*time/i], /\b\d[\d.,]*\s*[KMB]?\b/i);
+    const avgViewDuration28d = findMetric(
+      [/average\s*view\s*duration/i],
+      /\b\d+:\d{2}(?::\d{2})?\b/
+    );
+
+    const hasAny = Boolean(
+      ctrPercent28d || impressions28d || views28d || watchTimeHours28d || avgViewDuration28d
+    );
+
+    return {
+      channelId: effectiveChannelId,
+      views28d,
+      watchTimeHours28d,
+      impressions28d,
+      ctrPercent28d,
+      avgViewDuration28d,
+      subscribersDelta28d: null,
+      fetchedAt: new Date().toISOString(),
+      note: hasAny
+        ? undefined
+        : "ឆានែលថ្មីអាចមិនទាន់មានទិន្នន័យ 28 ថ្ងៃគ្រប់គ្រាន់លើ YouTube Studio Analytics ឬត្រូវ Login ឡើងវិញ។",
+    };
+  } finally {
+    if (analyticsPage) {
+      await analyticsPage.close().catch(() => {});
+    }
+    if (launchedSilent) {
+      await closeSilentChromeOnPort(browser, activeProfile.port);
+    } else if (browser) {
+      await browser.close().catch(() => {});
+    }
+  }
 }

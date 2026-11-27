@@ -5,6 +5,7 @@ import { Readable } from "stream";
 import { getServerSession } from "next-auth";
 import { getAuthOptions } from "@/lib/auth";
 import { getAuthenticatedYouTubeClient } from "@/lib/channel-vault";
+import { downloadRemoteMediaToTempFile } from "@/lib/remote-clipper-bridge";
 
 export const dynamic = "force-dynamic";
 
@@ -78,7 +79,18 @@ export async function POST(request: NextRequest) {
     const errors: Array<{ localId: string; title: string; error: string }> = [];
 
     for (const item of items) {
-      const videoFilePath = resolveLocalVideoFile(item.source, item.filename);
+      let tempPulledRemotePath: string | null = null;
+      let videoFilePath = resolveLocalVideoFile(item.source, item.filename);
+      if (!videoFilePath) {
+        tempPulledRemotePath = await downloadRemoteMediaToTempFile(
+          item.source,
+          item.filename,
+          DOWNLOADS_DIR
+        );
+        if (tempPulledRemotePath) {
+          videoFilePath = tempPulledRemotePath;
+        }
+      }
       if (!videoFilePath) {
         errors.push({
           localId: item.id,
@@ -214,6 +226,14 @@ export async function POST(request: NextRequest) {
           title: item.title,
           error: msg,
         });
+      } finally {
+        if (tempPulledRemotePath && fs.existsSync(tempPulledRemotePath)) {
+          try {
+            fs.unlinkSync(tempPulledRemotePath);
+          } catch {
+            // ignore
+          }
+        }
       }
     }
 

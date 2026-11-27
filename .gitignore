@@ -44,6 +44,8 @@ next-env.d.ts
 .channels-vault.json
 .chrome-profiles.json
 .proxy-pool.json
+.remote-clipper-server.json
+.growth-studio-data.json
 /downloads/
 /thumbnails/
 /chrome_studio_profile/

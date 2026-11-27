@@ -3,6 +3,13 @@ import fs from "fs";
 import path from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
+import {
+  delegateDownloadUrlsToRemoteServer,
+  downloadRemoteMediaToTempFile,
+  fetchAcceptedRemoteDownloads,
+  forwardDownloadActionToRemoteServer,
+  forwardVideoToRemoteClipper,
+} from "@/lib/remote-clipper-bridge";
 
 export const dynamic = "force-dynamic";
 
@@ -185,8 +192,25 @@ async function downloadWithYtDlpOrFetch(url: string): Promise<string> {
   throw new Error(`Could not download URL (${lastErr}).`);
 }
 
+async function listMergedDownloadedFiles(): Promise<LocalVideoFile[]> {
+  const localFiles = listDownloadedFiles();
+  if (fs.existsSync(CLIPPER_PROJECT_DIR)) {
+    return localFiles;
+  }
+  const remoteFiles = await fetchAcceptedRemoteDownloads();
+  const map = new Map<string, LocalVideoFile>();
+  for (const f of [...localFiles, ...remoteFiles]) {
+    if (!map.has(f.filename)) {
+      map.set(f.filename, f);
+    }
+  }
+  return Array.from(map.values()).sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+}
+
 export async function GET() {
-  const files = listDownloadedFiles();
+  const files = await listMergedDownloadedFiles();
   return NextResponse.json({ files });
 }
 
@@ -216,7 +240,7 @@ export async function POST(request: NextRequest) {
 
       return NextResponse.json({
         saved: savedNames,
-        files: listDownloadedFiles(),
+        files: await listMergedDownloadedFiles(),
       });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Upload failed";
@@ -242,6 +266,18 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      // Client PC without local yt-dlp/Clipper: delegate URL download to PC Server automatically (0 MB local storage!)
+      if (!fs.existsSync(CLIPPER_PROJECT_DIR)) {
+        const delegated = await delegateDownloadUrlsToRemoteServer(cleanUrls);
+        if (delegated) {
+          return NextResponse.json({
+            downloaded: delegated.downloaded,
+            errors: delegated.errors,
+            files: await listMergedDownloadedFiles(),
+          });
+        }
+      }
+
       const downloaded: string[] = [];
       const errors: Array<{ url: string; error: string }> = [];
 
@@ -261,7 +297,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({
         downloaded,
         errors,
-        files: listDownloadedFiles(),
+        files: await listMergedDownloadedFiles(),
       });
     }
 
@@ -273,7 +309,25 @@ export async function POST(request: NextRequest) {
     if (action === "render_dharma_16_9") {
       const filename = path.basename(body.filename || "");
       const sourcePath = path.join(DOWNLOADS_DIR, filename);
-      if (!filename || !fs.existsSync(sourcePath)) {
+      if (!filename) {
+        return NextResponse.json(
+          { error: "Missing video filename" },
+          { status: 400 }
+        );
+      }
+      if (!fs.existsSync(sourcePath) && !fs.existsSync(CLIPPER_PROJECT_DIR)) {
+        const proxied = await forwardDownloadActionToRemoteServer(body);
+        if (proxied) {
+          return NextResponse.json(
+            {
+              ...proxied.data,
+              files: await listMergedDownloadedFiles(),
+            },
+            { status: proxied.status }
+          );
+        }
+      }
+      if (!fs.existsSync(sourcePath)) {
         return NextResponse.json(
           { error: `Source video not found: ${filename}` },
           { status: 404 }
@@ -443,13 +497,39 @@ export async function POST(request: NextRequest) {
           : source === "clipper_root"
           ? CLIPPER_PROJECT_DIR
           : DOWNLOADS_DIR;
-      const sourcePath = path.resolve(baseDir, filename);
+      let sourcePath = path.resolve(baseDir, filename);
+      let tempRemoteSourcePath: string | null = null;
 
       if (
-        !filename ||
-        !sourcePath.startsWith(path.resolve(baseDir)) ||
-        !fs.existsSync(sourcePath)
+        (!sourcePath.startsWith(path.resolve(baseDir)) ||
+          !fs.existsSync(sourcePath)) &&
+        filename &&
+        !fs.existsSync(CLIPPER_PROJECT_DIR)
       ) {
+        // If source === "downloads" lives on PC Server, let PC Server run FFmpeg directly (0 MB local!)
+        if (source === "downloads") {
+          const proxied = await forwardDownloadActionToRemoteServer(body);
+          if (proxied) {
+            return NextResponse.json(
+              {
+                ...proxied.data,
+                files: await listMergedDownloadedFiles(),
+              },
+              { status: proxied.status }
+            );
+          }
+        }
+        tempRemoteSourcePath = await downloadRemoteMediaToTempFile(
+          source,
+          filename,
+          DOWNLOADS_DIR
+        );
+        if (tempRemoteSourcePath) {
+          sourcePath = tempRemoteSourcePath;
+        }
+      }
+
+      if (!filename || !fs.existsSync(sourcePath)) {
         return NextResponse.json(
           { error: `រកមិនឃើញឯកសារវីដេអូដើម៖ ${filename}` },
           { status: 404 }
@@ -528,13 +608,23 @@ export async function POST(request: NextRequest) {
         outPath,
       ];
 
-      await execFileAsync(ffmpegBin, ffArgs, { timeout: 300_000 });
-
-      // Remove temporary overlay PNG after burn-in
       try {
-        fs.unlinkSync(overlayPngPath);
-      } catch {
-        // ignore cleanup error
+        await execFileAsync(ffmpegBin, ffArgs, { timeout: 300_000 });
+      } finally {
+        try {
+          if (fs.existsSync(overlayPngPath)) fs.unlinkSync(overlayPngPath);
+        } catch {
+          // ignore cleanup error
+        }
+        if (tempRemoteSourcePath) {
+          try {
+            if (fs.existsSync(tempRemoteSourcePath)) {
+              fs.unlinkSync(tempRemoteSourcePath);
+            }
+          } catch {
+            // ignore temp remote cleanup error
+          }
+        }
       }
 
       const outMetaPath = path.join(DOWNLOADS_DIR, `${outBase}.info.json`);
@@ -553,7 +643,7 @@ export async function POST(request: NextRequest) {
         "utf-8"
       );
 
-      const allFiles = listDownloadedFiles();
+      const allFiles = await listMergedDownloadedFiles();
       const createdItem = allFiles.find((f) => f.filename === outFilename);
 
       return NextResponse.json({
@@ -567,7 +657,7 @@ export async function POST(request: NextRequest) {
     if (action === "send_to_clipper") {
       const filename = path.basename(body.filename || "");
       const sourcePath = path.join(DOWNLOADS_DIR, filename);
-      if (!filename || !fs.existsSync(sourcePath)) {
+      if (!filename) {
         return NextResponse.json(
           { error: "Source video file not found" },
           { status: 404 }
@@ -575,11 +665,31 @@ export async function POST(request: NextRequest) {
       }
 
       if (!fs.existsSync(CLIPPER_PROJECT_DIR)) {
+        const remoteForwarded = await forwardVideoToRemoteClipper(
+          fs.existsSync(sourcePath) ? sourcePath : null,
+          filename
+        );
+        if (remoteForwarded) {
+          return NextResponse.json({
+            success: true,
+            filename,
+            clipperStreamPath: remoteForwarded.clipperStreamPath,
+            message: remoteForwarded.message,
+            remoteHost: remoteForwarded.remoteHost,
+          });
+        }
         return NextResponse.json(
           {
             error:
-              "Khmer Video Clipper Pro folder not found at ../Vdo to clip multi",
+              "រកមិនឃើញថត Clipper Pro ក្នុងម៉ាស៊ីននេះ និងមិនអាចភ្ជាប់ទៅ PC Server លើវង់ Wi-Fi បានទេ។",
           },
+          { status: 404 }
+        );
+      }
+
+      if (!fs.existsSync(sourcePath)) {
+        return NextResponse.json(
+          { error: "Source video file not found" },
           { status: 404 }
         );
       }
@@ -609,8 +719,13 @@ export async function POST(request: NextRequest) {
       const targetPath = path.join(DOWNLOADS_DIR, filename);
       if (filename && fs.existsSync(targetPath)) {
         fs.unlinkSync(targetPath);
+      } else if (filename && !fs.existsSync(CLIPPER_PROJECT_DIR)) {
+        await forwardDownloadActionToRemoteServer({
+          action: "delete",
+          filename,
+        });
       }
-      return NextResponse.json({ files: listDownloadedFiles() });
+      return NextResponse.json({ files: await listMergedDownloadedFiles() });
     }
 
     return NextResponse.json({ error: "Unknown action" }, { status: 400 });

@@ -110,10 +110,31 @@ export const THUMBNAIL_THEMES: Record<
  * Extracts a short, punchy 2-line Dharma hook from a long raw TikTok/video title
  * so it never overflows across the thumbnail.
  */
+export function isMachineGeneratedVideoTitle(rawTitle: string): boolean {
+  const cleaned = (rawTitle || "").trim();
+  if (!cleaned) return true;
+  if (
+    /^(clip|tiktok|video|user[\s_-]?video|dharma[\s_-]?16x9|final|output|sample|example|vid|img)[\s_-]*[\d\s_.-]*$/i.test(
+      cleaned
+    )
+  ) {
+    return true;
+  }
+  // If there are no Khmer characters and it contains a long numeric timestamp/ID
+  if (!/[\u1780-\u17FF]/.test(cleaned) && /\d{6,}/.test(cleaned)) {
+    return true;
+  }
+  return false;
+}
+
 export function extractShortDharmaHookLines(rawTitle: string): {
   line1: string;
   line2: string;
 } {
+  if (isMachineGeneratedVideoTitle(rawTitle)) {
+    return { line1: "", line2: "" };
+  }
+
   const cleaned = rawTitle
     .replace(/#[^\s#]+/g, "")
     .replace(/\[[^\]]*\]/g, "")
@@ -122,7 +143,7 @@ export function extractShortDharmaHookLines(rawTitle: string): {
     .trim();
 
   if (!cleaned) {
-    return { line1: "កូនស្ដី", line2: "ឱ្យម្ដាយ" };
+    return { line1: "", line2: "" };
   }
 
   // Known Dharma hook mappings or smart midpoint split capped to ~10 Khmer characters per line
@@ -717,6 +738,7 @@ export type VideoTextOverlayConfig = {
   shadowOffsetY: number;
   episodeBadge: string;
   showKhmerBorder: boolean;
+  darkScrimEnabled?: boolean;
   lines: VideoTextOverlayLine[];
 };
 
@@ -773,9 +795,12 @@ function resolveLoadedCanvasFontFamily(fontId: VideoTextFontId): {
 export function createDefaultVideoTextOverlayConfig(
   rawTitle?: string
 ): VideoTextOverlayConfig {
-  const hook = extractShortDharmaHookLines(rawTitle || "");
+  const isCodeName = !rawTitle || isMachineGeneratedVideoTitle(rawTitle);
+  const hook = isCodeName
+    ? { line1: "", line2: "" }
+    : extractShortDharmaHookLines(rawTitle);
   return {
-    enabled: true,
+    enabled: !isCodeName && Boolean(hook.line1 || hook.line2),
     fontId: "moul",
     posX: 5,
     posY: 66,
@@ -788,6 +813,7 @@ export function createDefaultVideoTextOverlayConfig(
     shadowOffsetY: 6,
     episodeBadge: "",
     showKhmerBorder: false,
+    darkScrimEnabled: false,
     lines: [
       {
         id: "line_1",
@@ -879,6 +905,21 @@ export async function renderVideoTextOverlayPngDataUrl(
     const { family, weight } = resolveLoadedCanvasFontFamily(config.fontId);
     const anchorX = (Math.max(0, Math.min(100, config.posX)) / 100) * 1280;
     const anchorY = (Math.max(0, Math.min(100, config.posY)) / 100) * 720;
+
+    // Optional Auto Dark Scrim behind text band for sharp mobile CTR readability!
+    if (config.darkScrimEnabled) {
+      ctx.save();
+      const scrimTop = Math.max(0, anchorY - 210);
+      const scrimBottom = Math.min(720, anchorY + 230);
+      const grad = ctx.createLinearGradient(0, scrimTop, 0, scrimBottom);
+      grad.addColorStop(0, "rgba(0, 0, 0, 0)");
+      grad.addColorStop(0.35, "rgba(0, 0, 0, 0.52)");
+      grad.addColorStop(0.75, "rgba(0, 0, 0, 0.72)");
+      grad.addColorStop(1, "rgba(0, 0, 0, 0.25)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, scrimTop, 1280, scrimBottom - scrimTop);
+      ctx.restore();
+    }
 
     // Pre-calculate vertical layout centered around anchorY
     const lineHeights = activeLines.map((l) =>

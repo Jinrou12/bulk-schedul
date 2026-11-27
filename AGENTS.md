@@ -82,4 +82,4 @@ This version has breaking changes — APIs, conventions, and file structure may 
 * **គោលការណ៍ Rolling Snapshot**: ផ្នែកនេះត្រូវតែប្រើប្រព័ន្ធ **In-Place Overwrite** រក្សាត្រឹមតែ ៣-៤ បន្ទាត់សង្ខេបចុងក្រោយ (ហាម append logs នាំឱ្យឯកសាររីកធំ)។
 * **កាលបរិច្ឆេទ**: 2026-11-27
 * **គម្រោង**: YouTube Bulk Scheduler & Draft Studio (`bulk-schedul` — Port `3005`) + Khmer Video Clipper Pro (Port `5000`)
-* **ការងារកំពុងបន្ត**: បានរៀបចំប្រព័ន្ធ **Silent Central PC Server (All-in-One LAN & Tailscale Ready)** ឱ្យ Port `3005` និង Clipper Pro Port `5000` (`0.0.0.0`) បើកស្ងាត់ៗដោយស្វ័យប្រវត្តិលើ PC Server (`Install-Silent-PC-Server.bat`) និងឱ្យ PC ផ្សេងៗបើកតាម Browser ភ្ជាប់ចូលផ្ទាំងទាំង ៤ បាន ១០០% ដោយមិនបាច់ទាញកូដ ឬស៊ី Storage។
+* **ការងារកំពុងបន្ត**: បានបំពាក់ **YouTube Growth Intelligence Studio ពេញលេញទាំង ៣ ដំណាក់កាល** — ផ្ទាំងទី ៥ (`Channel Audit + Competitor Outlier Spy + Strategy Checklist + Studio CTR Analytics`), ផ្ទាំងទី ៣ (`1-Click YouTube SEO Rewriter + Mobile Thumbnail Simulator + Auto Dark Scrim`), និងផ្ទាំងទី ៤ (`Niche Prime-Time Presets + Auto Playlist / End Screen / Pinned Comment`)។

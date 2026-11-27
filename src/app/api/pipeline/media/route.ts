@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
+import { proxyRemoteClipperMedia } from "@/lib/remote-clipper-bridge";
 
 export const dynamic = "force-dynamic";
 
@@ -40,6 +41,20 @@ export async function GET(request: NextRequest) {
 
   const fullPath = resolveSafeMediaPath(source, file);
   if (!fullPath) {
+    // Stream transparently from PC Server over LAN (0 MB local disk!)
+    if (
+      source === "downloads" ||
+      source === "thumbnails" ||
+      source === "clipper" ||
+      source === "clipper_root"
+    ) {
+      const proxied = await proxyRemoteClipperMedia(
+        source,
+        file,
+        request.headers.get("range")
+      );
+      if (proxied) return proxied;
+    }
     return NextResponse.json({ error: "Media file not found" }, { status: 404 });
   }
 
